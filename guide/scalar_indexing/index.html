@@ -10,6 +10,7 @@
 <meta name="description" content="Accelerate SQL filters with B-tree, bitmap, label-list, zone-map, n-gram, bloom-filter, and FM indexes.">
 
 <link rel="canonical" href="https://lance.org/guide/scalar_indexing/">
+
 <link rel="icon" href="../../logo/logo.png">
 <link rel="stylesheet" href="../../assets/tokens.css">
 <link rel="stylesheet" href="../../assets/site.css">
@@ -320,6 +321,11 @@
 </div>
 </div>
 </div>
+<p>A table can set <code>lance.zone_write_seeds.enabled</code> (see <a href="../../format/table/table_config/">Table Configuration</a>) so that writers store zone statistics with each new data file. A zone map created or updated later is built from those statistics instead of rescanning the new data.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>If a table has a nested column with the same name as a top-level column (for example <code>st.val</code> and <code>val</code>), and the nested column has a zone map index, every client that runs <code>optimize_indices</code> on the table must be version 14.0.0 or later before this setting is enabled. Older clients can store wrong zone bounds for the nested column, and queries can then miss rows.</p>
+</div>
 <p>For tag arrays, use a label-list index:</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="3:3"><input checked="checked" id="__tabbed_3_1" name="__tabbed_3" type="radio" /><input id="__tabbed_3_2" name="__tabbed_3" type="radio" /><input id="__tabbed_3_3" name="__tabbed_3" type="radio" /><div class="tabbed-labels"><label for="__tabbed_3_1">Python</label><label for="__tabbed_3_2">Rust</label><label for="__tabbed_3_3">Java</label></div>
 <div class="tabbed-content">
@@ -564,6 +570,13 @@
 </div>
 <p>Omit <code>index_names</code> to optimize every index. Use <code>fast_search=True</code> only when it is acceptable to skip recently appended unindexed data in exchange for lower latency.</p>
 <p>For more on updates, compaction, and replacement, see <a href="../indexing/#index-lifecycle">Indexing and Search</a>.</p>
+<h3 id="maintenance-across-lance-versions">Maintenance Across Lance Versions<a class="headerlink" href="#maintenance-across-lance-versions" title="Permanent link">&para;</a></h3>
+<p>On datasets with stable row IDs, newer Lance versions can rebuild legacy scalar index segments using physical row addresses during <code>optimize_indices()</code>. The data file version (for example, <code>2.2</code>) does not pin the index format. B-tree format version 1 requires Lance 14 or later, and label-list format version 2 requires Lance 15 or later. Older readers skip these segments and scan the data instead.</p>
+<p>In Python, <code>create_scalar_index(..., format_version=...)</code> controls only the <code>INVERTED</code> / <code>FTS</code> format. <code>BTREE</code> and <code>LABEL_LIST</code> ignore this parameter; it does not select their persisted <code>index_version</code>. Lance 15 has no creation or maintenance option to force these indexes into formats usable by Lance 11 on a dataset with stable row IDs. Upgrade clients that need to use the maintained indexes. If the indexes are still in the legacy format, keep index maintenance on the older version until those clients are upgraded.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>Upgrade compaction jobs and other writers before maintaining indexes with a newer Lance version. Lance 11 compaction does not enforce the writer feature flags that protect row-address indexes and can silently drop their metadata, even though reads still work. A newer library cannot change the behavior of an already deployed Lance 11 writer. Rebuild indexes that have already been lost with a version that supports their formats.</p>
+</div>
 <h2 id="nulls-and-empty-collections">Nulls and Empty Collections<a class="headerlink" href="#nulls-and-empty-collections" title="Permanent link">&para;</a></h2>
 <p>Scalar indexes account for null values so SQL three-valued logic remains correct. A filter that evaluates to null is not the same as a filter that evaluates to true. Test queries on data containing null scalar values, null list elements, empty lists, and all-null columns rather than assuming that an index treats them as ordinary values.</p>
 <p>To exclude nulls explicitly, add the predicate to the query:</p>
@@ -590,6 +603,7 @@
       <a class="ld-toc__h2" href="#query-with-scalar-indexes">Query with Scalar Indexes</a>
       <a class="ld-toc__h2" href="#verify-index-usage">Verify Index Usage</a>
       <a class="ld-toc__h2" href="#maintain-indexes">Maintain Indexes</a>
+      <a class="ld-toc__h3" href="#maintenance-across-lance-versions">Maintenance Across Lance Versions</a>
       <a class="ld-toc__h2" href="#nulls-and-empty-collections">Nulls and Empty Collections</a>
     </aside>
   </main>

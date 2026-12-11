@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/format/index/scalar/zone_write_seeds/">
+
 <link rel="icon" href="../../../../logo/logo.png">
 <link rel="stylesheet" href="../../../../assets/tokens.css">
 <link rel="stylesheet" href="../../../../assets/site.css">
@@ -546,8 +547,27 @@
 divided into zones, normally 8,192 rows each, with one statistics record per zone.</p>
 <p>The table layer can use these statistics for zone pruning, aggregate them for
 fragment or index segment pruning, or build an index without rereading the column.</p>
-<p>This proposal defines version 1 seeds. It does not change the ZoneMap index format
-or enable version 1 writes; implementation follows separately.</p>
+<p>This proposal defines version 1 seeds. It does not change the ZoneMap index format.
+Writers emit version 1 seeds once a table opts in through
+<code>lance.zone_write_seeds.version</code> (see
+<a href="#reader-and-writer-compatibility">Reader and writer compatibility</a>).</p>
+<h2 id="table-configuration">Table configuration<a class="headerlink" href="#table-configuration" title="Permanent link">&para;</a></h2>
+<p>Columns with a seeded ZoneMap index (<code>use_seeds=true</code>) get the seeds that index
+requests. Other columns are seeded only when the table sets
+<code>lance.zone_write_seeds.enabled</code>, with zone size and null-position collection
+controlled by <code>lance.zone_write_seeds.rows_per_zone</code> and
+<code>lance.zone_write_seeds.store_null_bitmap</code>. These keys only choose which
+columns are seeded; the seed version follows <code>lance.zone_write_seeds.version</code>.
+Which column types are seeded is up to the writer. A writer may also skip
+configured seeds in the write that creates the dataset, in an overwrite, for data
+files in the legacy file format, or for a column whose seed another index type
+provides.
+An index build reads these seeds only when the index uses seeds. An index created
+without an explicit <code>use_seeds</code> takes the default for the column's type: <code>false</code>
+for fixed-width types of 8 bytes or less, so reusing the configured seeds for those
+columns requires creating the index with <code>use_seeds=true</code>, and <code>true</code> for
+variable-length and wider types.
+See <a href="../../../table/table_config/">Table Config</a> for types and defaults.</p>
 <h2 id="arrow-rust-ordering">Arrow Rust ordering<a class="headerlink" href="#arrow-rust-ordering" title="Permanent link">&para;</a></h2>
 <p>Zone statistics follow <a href="https://arrow.apache.org/rust/arrow_ord/sort/fn.sort.html">Arrow Rust ordering</a>.</p>
 <h2 id="version-1-statistics-fields">Version 1 statistics fields<a class="headerlink" href="#version-1-statistics-fields" title="Permanent link">&para;</a></h2>
@@ -619,7 +639,11 @@ version metadata alone cannot protect old readers that ignore it.</p>
 <p>Activation is explicit, not triggered by opening a table. Both bits remain set
 in derived snapshots, including clone and restore, even after dropping an index.
 Historical snapshots are unchanged; version 0 and version 1 seeds may coexist.</p>
-<p>The bit remains reserved and unsupported until runtime support is implemented.</p>
+<p>A commit that explicitly writes <code>lance.zone_write_seeds.version = 1</code> sets
+<code>FLAG_ZONE_WRITE_SEEDS</code> in both <code>reader_feature_flags</code> and
+<code>writer_feature_flags</code>; an inherited <code>1</code> does not. Once set, the flag stays set
+and writers emit version 1 seeds unless the key is explicitly <code>0</code>. Without the
+flag, writers emit version 0 seeds.</p>
       </article>
 
       <div class="ld-pagenav">
@@ -636,6 +660,7 @@ Historical snapshots are unchanged; version 0 and version 1 seeds may coexist.</
 
     <aside class="ld-toc" aria-label="On this page">
       <div class="ld-toc__label">On this page</div>
+      <a class="ld-toc__h2" href="#table-configuration">Table configuration</a>
       <a class="ld-toc__h2" href="#arrow-rust-ordering">Arrow Rust ordering</a>
       <a class="ld-toc__h2" href="#version-1-statistics-fields">Version 1 statistics fields</a>
       <a class="ld-toc__h2" href="#storage-layout">Storage layout</a>

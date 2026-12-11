@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/format/table/table_config/">
+
 <link rel="icon" href="../../../logo/logo.png">
 <link rel="stylesheet" href="../../../assets/tokens.css">
 <link rel="stylesheet" href="../../../assets/site.css">
@@ -630,8 +631,8 @@ full set of metadata maps.</p>
 </tr>
 <tr>
 <td><code>lance.compaction.index_remap_mode</code></td>
-<td><code>direct</code> or <code>merged</code></td>
-<td>How the old-to-new row-address mapping used to remap indices is built. Defaults to <code>direct</code>.</td>
+<td><code>direct</code> or <code>compact</code></td>
+<td>How the old-to-new row-address mapping used to remap indices during eager compaction is built. <code>compact</code> stores per-fragment rank data and computes mappings during lookup; <code>direct</code> materializes a mapping entry for each rewritten or deleted row. Defaults to <code>compact</code> when omitted; explicit <code>direct</code> remains supported.</td>
 </tr>
 <tr>
 <td><code>lance.compaction.batch_size</code></td>
@@ -673,10 +674,42 @@ full set of metadata maps.</p>
 <td>Non-negative integer or <code>none</code></td>
 <td>Maximum number of <a href="../data_overlay_file/">data overlay files</a> a fragment may carry before it is fully compacted (overlays and deletions materialized into the base data). Defaults to <code>10</code>. Set to <code>0</code> to compact every fragment with any overlay, or <code>none</code> to disable the trigger.</td>
 </tr>
+<tr>
+<td><code>lance.zone_write_seeds.enabled</code></td>
+<td>Boolean (<code>true</code>/<code>false</code>)</td>
+<td>If <code>true</code>, writers should collect a <a href="../../index/scalar/zone_write_seeds/">zone write seed</a> for top-level scalar columns that no seeded index already covers, so a ZoneMap index created later can be built from seeds instead of rescanning. Which column types get seeds is up to the writer. Columns covered by a ZoneMap index with <code>use_seeds=true</code> keep that index's settings. An index build reads these seeds only when the index uses seeds. Defaults to <code>false</code>.</td>
+</tr>
+<tr>
+<td><code>lance.zone_write_seeds.rows_per_zone</code></td>
+<td>Integer (1 to 4,294,967,295)</td>
+<td>Rows per seed zone for the columns seeded because of <code>lance.zone_write_seeds.enabled</code>. Defaults to <code>8192</code>.</td>
+</tr>
+<tr>
+<td><code>lance.zone_write_seeds.store_null_bitmap</code></td>
+<td>Boolean (<code>true</code>/<code>false</code>)</td>
+<td>Whether the seeds collected because of <code>lance.zone_write_seeds.enabled</code> record null positions, so they can serve a ZoneMap index that stores a null bitmap. With <code>false</code>, those seeds only serve indices that store no null bitmap. Defaults to <code>true</code>.</td>
+</tr>
+<tr>
+<td><code>lance.zone_write_seeds.version</code></td>
+<td><code>0</code> or <code>1</code></td>
+<td><a href="../../index/scalar/zone_write_seeds/">Zone write seed</a> format version. A commit that itself writes <code>1</code> sets <code>FLAG_ZONE_WRITE_SEEDS</code> in both feature flag words; an inherited <code>1</code> does not. Once set, the flag stays set and writers emit version 1 seeds unless this key is explicitly <code>0</code>. Without the flag, writers emit version 0 seeds. Unset by default.</td>
+</tr>
 </tbody>
 </table>
 </div>
 <p>Unrecognized <code>lance.compaction.*</code> keys are ignored with a warning; unrecognized keys under other <code>lance.*</code> prefixes should likewise be ignored by conforming readers rather than treated as errors.</p>
+<p>Zone write seeds are optional metadata. An implementation that does not write
+seeds must preserve every <code>lance.zone_write_seeds.*</code> key. <code>enabled</code>,
+<code>rows_per_zone</code>, and <code>store_null_bitmap</code> only choose which seeds a writer
+collects: they must not change what readers need to understand, and must not
+set <a href="../versioning/#current-feature-flags"><code>FLAG_ZONE_WRITE_SEEDS</code></a>. Like any
+table configuration, they are covered by the
+<a href="../versioning/#current-feature-flags"><code>FLAG_TABLE_CONFIG</code></a> writer flag that a
+non-empty table config sets. The seed version a writer emits, and whether
+<code>FLAG_ZONE_WRITE_SEEDS</code> is set, must depend only on
+<code>lance.zone_write_seeds.version</code>. A commit that sets one of these keys to an
+invalid value must be rejected. Unknown keys under the
+<code>lance.zone_write_seeds.</code> prefix must be preserved, not rejected.</p>
       </article>
 
       <div class="ld-pagenav">

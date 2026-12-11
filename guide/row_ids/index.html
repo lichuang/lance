@@ -10,6 +10,7 @@
 <meta name="description" content="Preserve logical row identity across updates and compaction, and read row creation and update versions.">
 
 <link rel="canonical" href="https://lance.org/guide/row_ids/">
+
 <link rel="icon" href="../../logo/logo.png">
 <link rel="stylesheet" href="../../assets/tokens.css">
 <link rel="stylesheet" href="../../assets/site.css">
@@ -187,7 +188,7 @@
 </div>
 </div>
 </div>
-<p>Passing this option on later writes does not migrate an existing dataset. Migration is a separate operation, currently exposed in Rust as <code>Dataset::migrate_to_stable_row_ids</code>. Before migration, quiesce data writers and index builds, drop secondary indexes, and recreate them after migration. See the <a href="../../format/table/row_id_lineage/#enabling-stable-row-ids">Row ID and Lineage Specification</a> for the complete migration protocol.</p>
+<p>Passing this option on later writes does not migrate an existing dataset. Migration is a separate operation, exposed as <code>Dataset::migrate_to_stable_row_ids</code> in Rust, <code>LanceDataset.migrate_to_stable_row_ids</code> in Python and <code>Dataset.migrateToStableRowIds</code> in Java. Before migration, quiesce data writers and index builds, drop secondary indexes, and recreate them after migration. See the <a href="../../format/table/row_id_lineage/#enabling-stable-row-ids">Row ID and Lineage Specification</a> for the complete migration protocol.</p>
 <h2 id="read-stable-row-ids">Read Stable Row IDs<a class="headerlink" href="#read-stable-row-ids" title="Permanent link">&para;</a></h2>
 <p>Request <code>_rowid</code> explicitly on the scan:</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="2:3"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><input id="__tabbed_2_2" name="__tabbed_2" type="radio" /><input id="__tabbed_2_3" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">Python</label><label for="__tabbed_2_2">Rust</label><label for="__tabbed_2_3">Java</label></div>

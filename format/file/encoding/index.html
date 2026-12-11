@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/format/file/encoding/">
+
 <link rel="icon" href="../../../logo/logo.png">
 <link rel="stylesheet" href="../../../assets/tokens.css">
 <link rel="stylesheet" href="../../../assets/site.css">
@@ -1123,6 +1124,8 @@ allowed compositions are interchangeable.</p>
 u32 mini-block and full-zip physical grammars. Their dense level metadata lives in <code>DenseChunkLevels</code>
 or <code>DenseZipLevels</code>; these messages must be absent with sparse structure. Compression descriptors,
 including generic variable-width offsets, follow the 2.3 compression grammar.</p>
+<p>When chunks share a page dictionary, <code>ChunkedValues.dictionary</code> contains its item <code>compression</code>
+and positive item count <code>num_items</code>. Otherwise the field is absent.</p>
 <p>A materialized leaf position is valid in every ancestor layer and in the terminal validity layer.
 Null structs and fixed-size lists exclude all their child positions. Readers derive this set from
 structure, without an additional stored leaf-position map. Sparse zipped values follow these
@@ -1186,56 +1189,232 @@ packed structs can compose with sparse structure. Codec selection is a writer po
 </span><span id="__span-13-4"><a id="__codelineno-13-4" name="__codelineno-13-4" href="#__codelineno-13-4"></a><span class="cm">   * and contain only independently compressed value buffers.</span>
 </span><span id="__span-13-5"><a id="__codelineno-13-5" name="__codelineno-13-5" href="#__codelineno-13-5"></a><span class="cm">   */</span>
 </span><span id="__span-13-6"><a id="__codelineno-13-6" name="__codelineno-13-6" href="#__codelineno-13-6"></a><span class="w">  </span><span class="n">DenseChunkLevels</span><span class="w"> </span><span class="na">levels</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-13-7"><a id="__codelineno-13-7" name="__codelineno-13-7" href="#__codelineno-13-7"></a><span class="w">  </span><span class="c1">// Optional dictionary shared by the value chunks.</span>
-</span><span id="__span-13-8"><a id="__codelineno-13-8" name="__codelineno-13-8" href="#__codelineno-13-8"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">dictionary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
-</span><span id="__span-13-9"><a id="__codelineno-13-9" name="__codelineno-13-9" href="#__codelineno-13-9"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_dictionary_items</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span><span class="p">;</span>
-</span><span id="__span-13-10"><a id="__codelineno-13-10" name="__codelineno-13-10" href="#__codelineno-13-10"></a><span class="w">  </span><span class="c1">// Number of value buffers per chunk, excluding repetition and definition.</span>
-</span><span id="__span-13-11"><a id="__codelineno-13-11" name="__codelineno-13-11" href="#__codelineno-13-11"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_buffers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="p">;</span>
-</span><span id="__span-13-12"><a id="__codelineno-13-12" name="__codelineno-13-12" href="#__codelineno-13-12"></a><span class="w">  </span><span class="c1">// Dense structural event count. Sparse counts are derived from its domains.</span>
-</span><span id="__span-13-13"><a id="__codelineno-13-13" name="__codelineno-13-13" href="#__codelineno-13-13"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_items</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">6</span><span class="p">;</span>
-</span><span id="__span-13-14"><a id="__codelineno-13-14" name="__codelineno-13-14" href="#__codelineno-13-14"></a>
-</span><span id="__span-13-15"><a id="__codelineno-13-15" name="__codelineno-13-15" href="#__codelineno-13-15"></a><span class="p">}</span>
+</span><span id="__span-13-7"><a id="__codelineno-13-7" name="__codelineno-13-7" href="#__codelineno-13-7"></a><span class="w">  </span><span class="c1">// Present when the value chunks share a page dictionary.</span>
+</span><span id="__span-13-8"><a id="__codelineno-13-8" name="__codelineno-13-8" href="#__codelineno-13-8"></a><span class="w">  </span><span class="n">ChunkedDictionary</span><span class="w"> </span><span class="na">dictionary</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+</span><span id="__span-13-9"><a id="__codelineno-13-9" name="__codelineno-13-9" href="#__codelineno-13-9"></a><span class="w">  </span><span class="c1">// Number of value buffers per chunk, excluding repetition and definition.</span>
+</span><span id="__span-13-10"><a id="__codelineno-13-10" name="__codelineno-13-10" href="#__codelineno-13-10"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_buffers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="p">;</span>
+</span><span id="__span-13-11"><a id="__codelineno-13-11" name="__codelineno-13-11" href="#__codelineno-13-11"></a><span class="w">  </span><span class="cm">/* Number of dense value-plane slots, including visible nulls. A fixed-size</span>
+</span><span id="__span-13-12"><a id="__codelineno-13-12" name="__codelineno-13-12" href="#__codelineno-13-12"></a><span class="cm">   * list in the value plane occupies one slot. Must be zero for sparse</span>
+</span><span id="__span-13-13"><a id="__codelineno-13-13" name="__codelineno-13-13" href="#__codelineno-13-13"></a><span class="cm">   * structure, which supplies the terminal slot count including nulls.</span>
+</span><span id="__span-13-14"><a id="__codelineno-13-14" name="__codelineno-13-14" href="#__codelineno-13-14"></a><span class="cm">   */</span>
+</span><span id="__span-13-15"><a id="__codelineno-13-15" name="__codelineno-13-15" href="#__codelineno-13-15"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_items</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">6</span><span class="p">;</span>
+</span><span id="__span-13-16"><a id="__codelineno-13-16" name="__codelineno-13-16" href="#__codelineno-13-16"></a>
+</span><span id="__span-13-17"><a id="__codelineno-13-17" name="__codelineno-13-17" href="#__codelineno-13-17"></a><span class="p">}</span>
 </span></code></pre></div>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">DenseChunkLevels</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="w">  </span><span class="c1">// Absent when the page has no repetition stream.</span>
-</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">repetition</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="w">  </span><span class="c1">// Absent when the page has no definition stream.</span>
-</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">definition</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-14-6"><a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a><span class="w">  </span><span class="kt">uint32</span><span class="w"> </span><span class="na">repetition_index_depth</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
-</span><span id="__span-14-7"><a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a>
-</span><span id="__span-14-8"><a id="__codelineno-14-8" name="__codelineno-14-8" href="#__codelineno-14-8"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">ChunkedDictionary</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-14-2"><a id="__codelineno-14-2" name="__codelineno-14-2" href="#__codelineno-14-2"></a><span class="w">  </span><span class="c1">// Encoding of the dictionary items in the shared buffer.</span>
+</span><span id="__span-14-3"><a id="__codelineno-14-3" name="__codelineno-14-3" href="#__codelineno-14-3"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">compression</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-14-4"><a id="__codelineno-14-4" name="__codelineno-14-4" href="#__codelineno-14-4"></a><span class="w">  </span><span class="c1">// Number of items in the dictionary. Must be positive.</span>
+</span><span id="__span-14-5"><a id="__codelineno-14-5" name="__codelineno-14-5" href="#__codelineno-14-5"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_items</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-14-6"><a id="__codelineno-14-6" name="__codelineno-14-6" href="#__codelineno-14-6"></a>
+</span><span id="__span-14-7"><a id="__codelineno-14-7" name="__codelineno-14-7" href="#__codelineno-14-7"></a><span class="p">}</span>
 </span></code></pre></div>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">ZippedValues</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">compression</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="w">  </span><span class="c1">// Present only with dense structure; sparse values contain no control words.</span>
-</span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="w">  </span><span class="n">DenseZipLevels</span><span class="w"> </span><span class="na">levels</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-15-5"><a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="w">  </span><span class="k">oneof</span><span class="w"> </span><span class="n">addressing</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-15-6"><a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a><span class="w">    </span><span class="kt">uint32</span><span class="w"> </span><span class="na">bits_per_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
-</span><span id="__span-15-7"><a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a><span class="w">    </span><span class="kt">uint32</span><span class="w"> </span><span class="na">bits_per_offset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span><span class="p">;</span>
-</span><span id="__span-15-8"><a id="__codelineno-15-8" name="__codelineno-15-8" href="#__codelineno-15-8"></a><span class="w">  </span><span class="p">}</span>
-</span><span id="__span-15-9"><a id="__codelineno-15-9" name="__codelineno-15-9" href="#__codelineno-15-9"></a><span class="w">  </span><span class="c1">// Dense event count or sparse materialized value count.</span>
-</span><span id="__span-15-10"><a id="__codelineno-15-10" name="__codelineno-15-10" href="#__codelineno-15-10"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_items</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="p">;</span>
-</span><span id="__span-15-11"><a id="__codelineno-15-11" name="__codelineno-15-11" href="#__codelineno-15-11"></a><span class="w">  </span><span class="c1">// Leaf slots for dense pages; equal to num_items for sparse pages.</span>
-</span><span id="__span-15-12"><a id="__codelineno-15-12" name="__codelineno-15-12" href="#__codelineno-15-12"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_visible_items</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">6</span><span class="p">;</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-15-1"><a id="__codelineno-15-1" name="__codelineno-15-1" href="#__codelineno-15-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">DenseChunkLevels</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-15-2"><a id="__codelineno-15-2" name="__codelineno-15-2" href="#__codelineno-15-2"></a><span class="w">  </span><span class="c1">// Absent when the page has no repetition stream.</span>
+</span><span id="__span-15-3"><a id="__codelineno-15-3" name="__codelineno-15-3" href="#__codelineno-15-3"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">repetition</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-15-4"><a id="__codelineno-15-4" name="__codelineno-15-4" href="#__codelineno-15-4"></a><span class="w">  </span><span class="c1">// Absent when the page has no definition stream.</span>
+</span><span id="__span-15-5"><a id="__codelineno-15-5" name="__codelineno-15-5" href="#__codelineno-15-5"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">definition</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-15-6"><a id="__codelineno-15-6" name="__codelineno-15-6" href="#__codelineno-15-6"></a><span class="w">  </span><span class="c1">// Zero without an index. The writer uses one for top-level row lookup.</span>
+</span><span id="__span-15-7"><a id="__codelineno-15-7" name="__codelineno-15-7" href="#__codelineno-15-7"></a><span class="w">  </span><span class="kt">uint32</span><span class="w"> </span><span class="na">repetition_index_depth</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+</span><span id="__span-15-8"><a id="__codelineno-15-8" name="__codelineno-15-8" href="#__codelineno-15-8"></a><span class="w">  </span><span class="cm">/* Optional unsigned u32 block of packed pairs from the repetition index.</span>
+</span><span id="__span-15-9"><a id="__codelineno-15-9" name="__codelineno-15-9" href="#__codelineno-15-9"></a><span class="cm">   * When absent at positive depth, the index contains flat little-endian u64 values.</span>
+</span><span id="__span-15-10"><a id="__codelineno-15-10" name="__codelineno-15-10" href="#__codelineno-15-10"></a><span class="cm">   * At zero depth, both this descriptor and the index buffer are absent.</span>
+</span><span id="__span-15-11"><a id="__codelineno-15-11" name="__codelineno-15-11" href="#__codelineno-15-11"></a><span class="cm">   */</span>
+</span><span id="__span-15-12"><a id="__codelineno-15-12" name="__codelineno-15-12" href="#__codelineno-15-12"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">repetition_index</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span><span class="p">;</span>
 </span><span id="__span-15-13"><a id="__codelineno-15-13" name="__codelineno-15-13" href="#__codelineno-15-13"></a>
 </span><span id="__span-15-14"><a id="__codelineno-15-14" name="__codelineno-15-14" href="#__codelineno-15-14"></a><span class="p">}</span>
 </span></code></pre></div>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">DenseZipLevels</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="w">  </span><span class="kt">uint32</span><span class="w"> </span><span class="na">bits_repetition</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="w">  </span><span class="kt">uint32</span><span class="w"> </span><span class="na">bits_definition</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a>
-</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-16-1"><a id="__codelineno-16-1" name="__codelineno-16-1" href="#__codelineno-16-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">ZippedValues</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-16-2"><a id="__codelineno-16-2" name="__codelineno-16-2" href="#__codelineno-16-2"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">compression</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-16-3"><a id="__codelineno-16-3" name="__codelineno-16-3" href="#__codelineno-16-3"></a><span class="w">  </span><span class="c1">// Present only with dense structure; sparse values contain no control words.</span>
+</span><span id="__span-16-4"><a id="__codelineno-16-4" name="__codelineno-16-4" href="#__codelineno-16-4"></a><span class="w">  </span><span class="n">DenseZipLevels</span><span class="w"> </span><span class="na">levels</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-16-5"><a id="__codelineno-16-5" name="__codelineno-16-5" href="#__codelineno-16-5"></a><span class="w">  </span><span class="k">oneof</span><span class="w"> </span><span class="n">addressing</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-16-6"><a id="__codelineno-16-6" name="__codelineno-16-6" href="#__codelineno-16-6"></a><span class="w">    </span><span class="cm">/* Width in bits of one fixed-width value frame, excluding dense control</span>
+</span><span id="__span-16-7"><a id="__codelineno-16-7" name="__codelineno-16-7" href="#__codelineno-16-7"></a><span class="cm">     * words. Must be positive, byte-aligned, and match the compression</span>
+</span><span id="__span-16-8"><a id="__codelineno-16-8" name="__codelineno-16-8" href="#__codelineno-16-8"></a><span class="cm">     * descriptor, including any fixed-size list child validity bytes.</span>
+</span><span id="__span-16-9"><a id="__codelineno-16-9" name="__codelineno-16-9" href="#__codelineno-16-9"></a><span class="cm">     */</span>
+</span><span id="__span-16-10"><a id="__codelineno-16-10" name="__codelineno-16-10" href="#__codelineno-16-10"></a><span class="w">    </span><span class="kt">uint32</span><span class="w"> </span><span class="na">bits_per_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+</span><span id="__span-16-11"><a id="__codelineno-16-11" name="__codelineno-16-11" href="#__codelineno-16-11"></a><span class="w">    </span><span class="c1">// Width in bits of the variable-width length prefixes.</span>
+</span><span id="__span-16-12"><a id="__codelineno-16-12" name="__codelineno-16-12" href="#__codelineno-16-12"></a><span class="w">    </span><span class="kt">uint32</span><span class="w"> </span><span class="na">bits_per_offset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span><span class="p">;</span>
+</span><span id="__span-16-13"><a id="__codelineno-16-13" name="__codelineno-16-13" href="#__codelineno-16-13"></a><span class="w">  </span><span class="p">}</span>
+</span><span id="__span-16-14"><a id="__codelineno-16-14" name="__codelineno-16-14" href="#__codelineno-16-14"></a><span class="w">  </span><span class="c1">// Dense control event count, or sparse materialized value count.</span>
+</span><span id="__span-16-15"><a id="__codelineno-16-15" name="__codelineno-16-15" href="#__codelineno-16-15"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_items</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="p">;</span>
+</span><span id="__span-16-16"><a id="__codelineno-16-16" name="__codelineno-16-16" href="#__codelineno-16-16"></a><span class="w">  </span><span class="cm">/* Visible value-plane slots (including visible nulls) for dense structure.</span>
+</span><span id="__span-16-17"><a id="__codelineno-16-17" name="__codelineno-16-17" href="#__codelineno-16-17"></a><span class="cm">   * For sparse structure, both counts are the number of materialized slots.</span>
+</span><span id="__span-16-18"><a id="__codelineno-16-18" name="__codelineno-16-18" href="#__codelineno-16-18"></a><span class="cm">   * A value-plane fixed-size list occupies one slot regardless of its shape.</span>
+</span><span id="__span-16-19"><a id="__codelineno-16-19" name="__codelineno-16-19" href="#__codelineno-16-19"></a><span class="cm">   */</span>
+</span><span id="__span-16-20"><a id="__codelineno-16-20" name="__codelineno-16-20" href="#__codelineno-16-20"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_visible_items</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">6</span><span class="p">;</span>
+</span><span id="__span-16-21"><a id="__codelineno-16-21" name="__codelineno-16-21" href="#__codelineno-16-21"></a>
+</span><span id="__span-16-22"><a id="__codelineno-16-22" name="__codelineno-16-22" href="#__codelineno-16-22"></a><span class="p">}</span>
 </span></code></pre></div>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">ConstantValue</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="w">  </span><span class="c1">// Exactly one non-null fixed-width scalar, at most 32 bytes. Boolean uses one byte.</span>
-</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="w">  </span><span class="kt">bytes</span><span class="w"> </span><span class="na">scalar</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-17-1"><a id="__codelineno-17-1" name="__codelineno-17-1" href="#__codelineno-17-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">DenseZipLevels</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-17-2"><a id="__codelineno-17-2" name="__codelineno-17-2" href="#__codelineno-17-2"></a><span class="w">  </span><span class="kt">uint32</span><span class="w"> </span><span class="na">bits_repetition</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-17-3"><a id="__codelineno-17-3" name="__codelineno-17-3" href="#__codelineno-17-3"></a><span class="w">  </span><span class="kt">uint32</span><span class="w"> </span><span class="na">bits_definition</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
 </span><span id="__span-17-4"><a id="__codelineno-17-4" name="__codelineno-17-4" href="#__codelineno-17-4"></a>
 </span><span id="__span-17-5"><a id="__codelineno-17-5" name="__codelineno-17-5" href="#__codelineno-17-5"></a><span class="p">}</span>
 </span></code></pre></div>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">NoValues</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a>
-</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-18-1"><a id="__codelineno-18-1" name="__codelineno-18-1" href="#__codelineno-18-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">ConstantValue</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-18-2"><a id="__codelineno-18-2" name="__codelineno-18-2" href="#__codelineno-18-2"></a><span class="w">  </span><span class="c1">// Exactly one non-null fixed-width scalar, at most 32 bytes. Boolean uses one byte.</span>
+</span><span id="__span-18-3"><a id="__codelineno-18-3" name="__codelineno-18-3" href="#__codelineno-18-3"></a><span class="w">  </span><span class="kt">bytes</span><span class="w"> </span><span class="na">scalar</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-18-4"><a id="__codelineno-18-4" name="__codelineno-18-4" href="#__codelineno-18-4"></a>
+</span><span id="__span-18-5"><a id="__codelineno-18-5" name="__codelineno-18-5" href="#__codelineno-18-5"></a><span class="p">}</span>
 </span></code></pre></div>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">NoValues</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>
+</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="p">}</span>
+</span></code></pre></div>
+<h4 id="dense-chunk-levels-and-repetition-index">Dense Chunk Levels and Repetition Index<a class="headerlink" href="#dense-chunk-levels-and-repetition-index" title="Permanent link">&para;</a></h4>
+<p>The repetition index is buffer 2 without a dictionary and buffer 3 with a dictionary. Padding outside
+the buffer does not contribute to its recorded size. At zero depth the index descriptor and buffer
+are absent. For dense chunked pages with a repetition stream, the writer uses depth one.</p>
+<p>Let <code>n</code> be the number of 4-byte chunk metadata words in buffer 0 and <code>stride</code> be <code>repetition_index_depth + 1</code>.
+Each chunk has <code>stride</code> unsigned entries. When <code>repetition_index</code> is absent at positive depth, the
+buffer contains <code>n * stride</code> contiguous little-endian <code>u64</code> values in chunk order.
+A packed index requires a repetition stream and a depth between 1 and the number of list layers,
+inclusive, with a maximum depth of 65,535. Each entry fits in 16 bits. Each chunk packs consecutive
+pairs of entries into <code>u32</code> values, with the first entry in the low 16 bits and the second in the high
+16 bits. If <code>stride</code> is odd, the final high half of each chunk is zero. The <code>n * ceil(stride / 2)</code> values
+follow the <a href="#generic-unsigned-blocks">generic unsigned block contract</a> with width <code>u32</code>. A metadata-only
+codec has a zero-length index buffer at the same ordinal. A payload-bearing codec stores its single
+payload in that buffer. Decoding a page's index requires no other page.</p>
+<p>For top-level row lookup, entry 0 (<code>ends</code>) counts rows ending in the chunk. A nonzero entry 1
+(<code>partial</code>) indicates a trailer, where a row continues into the next chunk. At depth one, <code>partial</code>
+counts the suffix of the chunk's repetition levels starting at the last top-level repetition marker,
+including that marker. If the row continues and the chunk contains no such marker, <code>partial</code> counts
+all its repetition levels. When the last row in the chunk ends at the chunk boundary or at the end of
+the page, <code>partial</code> is zero. Entries at index 2 and above are opaque to top-level lookup and packing
+preserves their values.</p>
+<p>A chunk has a preamble if the preceding chunk has a trailer. The first chunk has no preamble.
+The number of rows starting in a chunk is <code>ends</code> plus the trailer indicator minus the preamble
+indicator. The prefix sum gives each chunk's first row. In a packed index, <code>ends + partial</code> must be
+at most 65,535, and a chunk with no row starts must continue a preceding row. Readers verify that
+the prefix sum ends at the page row count and the last chunk has no trailer. Readers reject mismatched
+counts or payload arity, nonzero unused halves, and overflow in lengths, cardinalities, or row calculations.</p>
+<h4 id="fixed-size-list-values">Fixed-Size List Values<a class="headerlink" href="#fixed-size-list-values" title="Permanent link">&para;</a></h4>
+<p>A <code>FixedSizeList</code> compression descriptor preserves one layer of a fixed-size list of fixed-width items
+in the value plane. Its nested dimensions must match the fixed-size list layers of the leaf column.
+Let <code>c_i</code> be the product of the dimensions from the outermost value layer through layer <code>i</code>, and let
+<code>D</code> be the product through the innermost layer. Dimensions are positive. A value-plane row is one
+complete fixed-size list value, with <code>D</code> leaf items. Counts and byte sizes derived from dimensions
+must fit without overflow.</p>
+<p>The structure plane represents enclosing lists and structs and the validity of the fixed-size list value
+itself. Each <code>has_validity</code> flag describes that layer's <em>children</em>, with <code>c_i</code> validity bits per value-plane
+row. Child validity beneath this boundary is stored in the value-plane bitmaps. In sparse structure the
+terminal domain contains complete fixed-size list values in leaf-column order. Each dimension belongs
+to its matching schema layer in exactly one plane. For a fixed-size list of structs with a fixed-size
+list field, the outer dimension belongs to a <code>SparseFixedSizeListLayer</code>, and the field's dimensions
+belong to <code>FixedSizeList</code> compression descriptors. Readers validate the structural layers and the
+value descriptor against their respective portions of the schema path.</p>
+<p>In <code>ChunkedValues</code>, each mini-block contains whole value-plane rows. The chunk count in Buffer 0
+counts those rows, so a chunk with <code>N</code> rows decodes <code>N * D</code> leaf items. With dense structure,
+<code>num_items</code> counts the value-plane rows across the page, excluding structural events with no value.
+With sparse structure, chunks cover all terminal slots including null placeholders. The terminal domain
+determines the count and <code>num_items</code> is zero. Each chunk stores the validity buffers in
+outermost-to-innermost order, followed by the leaf codec's buffers. Each validity buffer occupies
+<code>ceil(N * c_i / 8)</code> bytes, with the least significant bit of the first byte describing the first child.
+<code>ChunkedValues.num_buffers</code> is the number of present validity buffers plus the number of leaf buffers.</p>
+<p>The innermost descriptor uses one of these leaf codecs:</p>
+<ul>
+<li><code>Flat</code> with a positive bit width and absent <code>data</code> uses one buffer.</li>
+<li><code>Constant</code> with absent <code>value</code> represents all-null children of the last described layer and uses
+  zero leaf buffers. An all-null child can itself be a fixed-size list.</li>
+<li><code>OutOfLineBitpacking</code> uses one buffer of 1024-item FastLanes blocks over the flattened chunk.
+  Blocks run across fixed-size list rows within the chunk. Its <code>compressed_bits_per_value</code> is
+  at most the original 8-, 16-, 32-, or 64-bit width. The final
+  partial block can be raw or padded to 1024 items and packed. Its byte length selects the
+  representation, with equal lengths interpreted as raw.</li>
+<li><code>InlineBitpacking</code> with absent <code>values</code> uses one buffer. It consists of <code>ceil(N * D / 1024)</code>
+  consecutive segments. Each segment starts with its packed bit width as an unsigned little-endian
+  word of the original 8-, 16-, 32-, or 64-bit width, followed by <code>128 * packed_width</code> bytes containing
+  1024 FastLanes-packed items. Its packed width is at most the original width. Only the last segment
+  may contain padding items. Readers consume exactly the number of segments and bytes implied by the
+  item count and segment widths. Each standalone scalar <code>InlineBitpacking</code> mini-block still has one
+  segment.</li>
+<li><code>Rle</code> uses the mini-block run values and run lengths buffers, in that order, with the existing
+  fixed-width child grammar.</li>
+<li><code>ByteStreamSplit</code> uses one buffer. Its <code>bits_per_value</code> is 32 or 64.</li>
+<li><code>Alp</code> uses four buffers for 32- or 64-bit floating-point items. All chunks share the page's ALP
+  descriptor and buffer count. The codec decodes the flattened chunk count, and exception positions
+  are 16-bit indices into that flattened chunk.</li>
+<li><code>General</code> wraps one of the payload-bearing leaf codecs above and compresses its first buffer.
+  It appears inside the fixed-size list layers, after all validity buffers. The other leaf buffers
+  retain the inner codec's framing.</li>
+</ul>
+<p>In fixed-width <code>ZippedValues</code>, a fixed-size list can also use <code>OutOfLineBitpacking</code> with the same
+width descriptor. Each row starts a fresh sequence of 1024-item blocks. With original width <code>w</code> and
+packed width <code>b</code>, each complete block uses <code>128 * b</code> bytes. A tail of <code>r = D % 1024</code> items uses
+<code>min(r * w / 8, 128 * b)</code> bytes. Writers store it raw when <code>r * w / 8</code> is at most <code>128 * b</code>, and readers
+interpret equal lengths as raw. A row starts with one <code>ceil(c_i / 8)</code>-byte child validity bitmap for each
+layer with <code>has_validity</code>, in outermost-to-innermost order, followed by the packed leaf frame. Bits in
+each bitmap are stored least-significant bit first. <code>bits_per_value</code> must equal the width in bits derived
+from those bitmaps and the leaf frame, be positive, and be divisible by eight. Readers reject a mismatch.</p>
+<p>With dense structure, <code>num_items</code> counts control events, including events without a visible value (such
+as an empty enclosing list). <code>num_visible_items</code> counts the visible fixed-size list slots, including
+visible null slots. Each visible event in a fixed-width stream carries a row frame, including when the
+list itself is null. A control word precedes each event when repetition or definition levels are present.
+Its bytes are outside <code>bits_per_value</code>. The repetition index locates top-level rows when repetition
+levels are present. For an unindexed stream with zero repetition and definition bits, the shared dense
+full-zip reader also accepts one zero padding byte before each fixed-width frame when the total buffer
+length matches that stride.</p>
+<p>With sparse structure, <code>num_items</code> and <code>num_visible_items</code> both count materialized fixed-size list slots.
+Frames follow the materialized positions in order, without control words or frames for null slots.</p>
+<p>Outer <code>General</code> wraps each complete fixed-width row independently in variable-width <code>ZippedValues</code>.
+It requires <code>bits_per_offset</code> addressing, with the usual variable-width length prefixes and byte index.
+The child describes the uncompressed row width, including child validity and the leaf frame. In dense
+streams the control word remains outside the compressed frame. A valid visible event carries a length
+prefix and a frame. A visible null event stores its control word alone and contributes one slot to
+<code>num_visible_items</code>. The reader reconstructs an empty payload for that slot, represented by equal
+adjacent offsets in memory, and restores null validity from the control word.</p>
+<p><code>Pcodec</code> and <code>AxisDelta</code> retain their own plain <code>Flat</code> leaf grammar when wrapping fixed-size list
+layers. The new leaf codecs and compositions apply only to unstable Lance 2.3 planar values. Stable
+Lance 2.1 and 2.2 fixed-size list descriptors retain nested <code>FixedSizeList</code> with a <code>Flat</code> or <code>Constant</code>
+leaf.</p>
+<h4 id="per-value-packed-struct-constant-and-fixed-length-variable-values">Per-Value Packed Struct, Constant, and Fixed-Length Variable Values<a class="headerlink" href="#per-value-packed-struct-constant-and-fixed-length-variable-values" title="Permanent link">&para;</a></h4>
+<p>In unstable Lance 2.3 planar <code>ZippedValues</code>, three additional per-value compositions reuse existing
+<code>encodings_v2_3.proto</code> messages without adding buffers (<code>ZippedValues</code> always uses one value buffer,
+plus a second repetition index buffer only when <code>bits_per_offset</code> addressing is used or dense
+<code>bits_repetition</code> is positive):</p>
+<ul>
+<li><strong>Per-value <code>Constant</code> (<code>bits_per_value = 0</code>):</strong> A <code>Constant</code> descriptor in a 2.3 fixed per-value
+  position (either top-level in <code>ZippedValues</code> or as a <code>VariablePackedStruct</code> child with
+  <code>bits_per_value = 0</code>) must carry a present <code>value</code> scalar (<code>Some(bytes)</code>). It contributes zero
+  bytes per row to the zipped value buffer. For a fixed-width Arrow type (excluding structs and
+  fixed-size lists), <code>value.len()</code> must equal the type's byte width (one byte for <code>Boolean</code>, where
+  zero is false and nonzero is true). For <code>Utf8</code>, <code>LargeUtf8</code>, <code>Binary</code>, and <code>LargeBinary</code>, <code>value</code>
+  stores the raw scalar bytes (an empty string or binary is <code>Some(b"")</code>), and UTF-8 types validate
+  UTF-8. Materializing <code>N</code> rows validates <code>N * value.len()</code> against signed Arrow offset limits
+  (<code>i32::MAX</code> for 32-bit offsets, <code>i64::MAX</code> for 64-bit offsets). Readers reject absent <code>value</code>
+  (<code>None</code>), mismatched byte widths, invalid UTF-8, and offset overflow. Stable Lance 2.2 keeps its
+  existing <code>Constant(None)</code> behavior.</li>
+<li><strong>Fixed-length per-value <code>Variable</code> (<code>bits_per_value = L * 8</code>):</strong> A <code>Variable</code> descriptor in a 2.3
+  fixed per-value position encodes equal-length binary or string values with <code>values</code> unset and
+  <code>offsets</code> set to <code>Range { uncompressed_bits_per_value: 32 | 64, start: 0, step: L }</code> where <code>L &gt; 0</code>
+  and <code>L * 8</code> fits in <code>u64</code>. The offset bit width must match the target Arrow type (<code>32</code> for
+  <code>Utf8</code>/<code>Binary</code>, <code>64</code> for <code>LargeUtf8</code>/<code>LargeBinary</code>). Each value stores <code>L</code> raw payload bytes
+  directly in the zipped row frame with no per-value length prefix. Decoding <code>N</code> values checks exact
+  buffer length <code>N * L</code>, signed Arrow offset ceilings (<code>i32::MAX</code> / <code>i64::MAX</code>), and valid UTF-8
+  boundaries on every individual <code>L</code>-byte slice for string types. Among per-value and buffer-backed
+  block positions, <code>Range</code> offsets are permitted only in fixed per-value <code>Variable.offsets</code> and
+  remain rejected in variable-width per-value and buffer-backed block positions.</li>
+<li><strong>Fixed-width <code>VariablePackedStruct</code> promotion (including <code>bits_per_value = 0</code>):</strong> When every
+  field in a non-empty <code>VariablePackedStruct</code> uses <code>bits_per_value(b_i)</code> with <code>b_i % 8 == 0</code>
+  (allowing <code>b_i == 0</code> for <code>Constant</code> children and <code>b_i == L * 8</code> for fixed-length
+  <code>Variable(Range(0, L))</code> children) and the checked sum <code>B = sum(b_i)</code> fits in <code>u32</code>, the struct is
+  valid in fixed-width <code>ZippedValues { addressing: bits_per_value(B) }</code>. Each child's declared <code>b_i</code>
+  must match its child codec width, and plain <code>Flat(0)</code> remains rejected. If any child uses
+  <code>bits_per_length</code>, the struct remains in variable-width <code>ZippedValues(bits_per_offset)</code>, where
+  zero-width <code>Constant</code> and fixed-length <code>Variable(Range)</code> children are still permitted alongside
+  variable-length children.</li>
+</ul>
+<p>For fixed-width <code>ZippedValues</code> with <code>bits_per_value = B</code>, <code>B == 0</code> is permitted only when the value
+compression is a <code>Constant</code> or an all-zero-width <code>VariablePackedStruct</code>. Buffer 0 byte length must
+equal <code>num_items * bytes_per_cw + num_visible_items * (B / 8)</code> with dense structure (or the legacy
+single-byte-padded stride when <code>B &gt; 0</code> and control words are absent) and <code>num_items * (B / 8)</code> with
+sparse structure. When <code>B == 0</code> and dense <code>bits_repetition &gt; 0</code> or <code>bits_definition &gt; 0</code>, Buffer 0
+still holds <code>num_items * bytes_per_cw</code> control-word bytes (and Buffer 1 still holds the repetition
+index when <code>bits_repetition &gt; 0</code>). Readers skip reading Buffer 0 only when both <code>bytes_per_cw == 0</code>
+and <code>B == 0</code> (where Buffer 0 length must be zero). Repetition index endpoints must be monotonically
+non-decreasing and within Buffer 0's byte length.</p>
 <h4 id="sparse-structural-domains">Sparse Structural Domains<a class="headerlink" href="#sparse-structural-domains" title="Permanent link">&para;</a></h4>
 <p>A domain is a layer-local coordinate space <code>[0, size)</code>. Layers are ordered from outer-most to inner-most:</p>
 <ul>
@@ -1294,66 +1473,66 @@ overflowing buffer ranges and domain arithmetic, invalid validity meanings, unor
 and list counts that disagree with their child domain. Zipped value counts must agree with the materialized
 positions. None requires no materialized positions, except for an empty-struct leaf. Structural payload validation
 follows the generic unsigned block contract; chunked and zipped values follow their shared value grammars.</p>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">SparseStructure</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="w">  </span><span class="c1">// Outer-most to inner-most slot-domain mappings.</span>
-</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="w">  </span><span class="k">repeated</span><span class="w"> </span><span class="n">SparseStructuralLayer</span><span class="w"> </span><span class="na">layers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a>
-</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">SparseStructure</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="w">  </span><span class="c1">// Outer-most to inner-most slot-domain mappings.</span>
+</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a><span class="w">  </span><span class="k">repeated</span><span class="w"> </span><span class="n">SparseStructuralLayer</span><span class="w"> </span><span class="na">layers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-20-4"><a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a>
+</span><span id="__span-20-5"><a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a><span class="p">}</span>
 </span></code></pre></div>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">SparseStructuralLayer</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="w">  </span><span class="c1">// Exactly one layer kind is required.</span>
-</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a><span class="w">  </span><span class="k">oneof</span><span class="w"> </span><span class="n">layer</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-20-4"><a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a><span class="w">    </span><span class="n">SparseValiditySet</span><span class="w"> </span><span class="na">validity</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-20-5"><a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a><span class="w">    </span><span class="n">SparseListLayer</span><span class="w"> </span><span class="na">list</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-20-6"><a id="__codelineno-20-6" name="__codelineno-20-6" href="#__codelineno-20-6"></a><span class="w">    </span><span class="n">SparseFixedSizeListLayer</span><span class="w"> </span><span class="na">fixed_size_list</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
-</span><span id="__span-20-7"><a id="__codelineno-20-7" name="__codelineno-20-7" href="#__codelineno-20-7"></a><span class="w">  </span><span class="p">}</span>
-</span><span id="__span-20-8"><a id="__codelineno-20-8" name="__codelineno-20-8" href="#__codelineno-20-8"></a>
-</span><span id="__span-20-9"><a id="__codelineno-20-9" name="__codelineno-20-9" href="#__codelineno-20-9"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">SparseStructuralLayer</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="w">  </span><span class="c1">// Exactly one layer kind is required.</span>
+</span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a><span class="w">  </span><span class="k">oneof</span><span class="w"> </span><span class="n">layer</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a><span class="w">    </span><span class="n">SparseValiditySet</span><span class="w"> </span><span class="na">validity</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a><span class="w">    </span><span class="n">SparseListLayer</span><span class="w"> </span><span class="na">list</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-21-6"><a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a><span class="w">    </span><span class="n">SparseFixedSizeListLayer</span><span class="w"> </span><span class="na">fixed_size_list</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+</span><span id="__span-21-7"><a id="__codelineno-21-7" name="__codelineno-21-7" href="#__codelineno-21-7"></a><span class="w">  </span><span class="p">}</span>
+</span><span id="__span-21-8"><a id="__codelineno-21-8" name="__codelineno-21-8" href="#__codelineno-21-8"></a>
+</span><span id="__span-21-9"><a id="__codelineno-21-9" name="__codelineno-21-9" href="#__codelineno-21-9"></a><span class="p">}</span>
 </span></code></pre></div>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">SparseListLayer</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="w">  </span><span class="c1">// Child-domain size, equal to the sum of counts; available before reading count payloads.</span>
-</span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_child_slots</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a><span class="w">  </span><span class="c1">// Non-empty parent slots. Valid parent slots absent from this set are empty lists.</span>
-</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">non_empty_positions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-21-6"><a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a><span class="w">  </span><span class="c1">// Cardinality of both non_empty_positions and counts.</span>
-</span><span id="__span-21-7"><a id="__codelineno-21-7" name="__codelineno-21-7" href="#__codelineno-21-7"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_non_empty_positions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
-</span><span id="__span-21-8"><a id="__codelineno-21-8" name="__codelineno-21-8" href="#__codelineno-21-8"></a><span class="w">  </span><span class="c1">// Positive child counts corresponding one-for-one with non_empty_positions.</span>
-</span><span id="__span-21-9"><a id="__codelineno-21-9" name="__codelineno-21-9" href="#__codelineno-21-9"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">counts</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span><span class="p">;</span>
-</span><span id="__span-21-10"><a id="__codelineno-21-10" name="__codelineno-21-10" href="#__codelineno-21-10"></a><span class="w">  </span><span class="c1">// Validity for the parent slots in this layer.</span>
-</span><span id="__span-21-11"><a id="__codelineno-21-11" name="__codelineno-21-11" href="#__codelineno-21-11"></a><span class="w">  </span><span class="n">SparseValiditySet</span><span class="w"> </span><span class="na">validity</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="p">;</span>
-</span><span id="__span-21-12"><a id="__codelineno-21-12" name="__codelineno-21-12" href="#__codelineno-21-12"></a>
-</span><span id="__span-21-13"><a id="__codelineno-21-13" name="__codelineno-21-13" href="#__codelineno-21-13"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">SparseListLayer</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a><span class="w">  </span><span class="c1">// Child-domain size, equal to the sum of counts; available before reading count payloads.</span>
+</span><span id="__span-22-3"><a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_child_slots</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-22-4"><a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a><span class="w">  </span><span class="c1">// Non-empty parent slots. Valid parent slots absent from this set are empty lists.</span>
+</span><span id="__span-22-5"><a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">non_empty_positions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-22-6"><a id="__codelineno-22-6" name="__codelineno-22-6" href="#__codelineno-22-6"></a><span class="w">  </span><span class="c1">// Cardinality of both non_empty_positions and counts.</span>
+</span><span id="__span-22-7"><a id="__codelineno-22-7" name="__codelineno-22-7" href="#__codelineno-22-7"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_non_empty_positions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+</span><span id="__span-22-8"><a id="__codelineno-22-8" name="__codelineno-22-8" href="#__codelineno-22-8"></a><span class="w">  </span><span class="c1">// Positive child counts corresponding one-for-one with non_empty_positions.</span>
+</span><span id="__span-22-9"><a id="__codelineno-22-9" name="__codelineno-22-9" href="#__codelineno-22-9"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">counts</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span><span class="p">;</span>
+</span><span id="__span-22-10"><a id="__codelineno-22-10" name="__codelineno-22-10" href="#__codelineno-22-10"></a><span class="w">  </span><span class="c1">// Validity for the parent slots in this layer.</span>
+</span><span id="__span-22-11"><a id="__codelineno-22-11" name="__codelineno-22-11" href="#__codelineno-22-11"></a><span class="w">  </span><span class="n">SparseValiditySet</span><span class="w"> </span><span class="na">validity</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="p">;</span>
+</span><span id="__span-22-12"><a id="__codelineno-22-12" name="__codelineno-22-12" href="#__codelineno-22-12"></a>
+</span><span id="__span-22-13"><a id="__codelineno-22-13" name="__codelineno-22-13" href="#__codelineno-22-13"></a><span class="p">}</span>
 </span></code></pre></div>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">SparseFixedSizeListLayer</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a><span class="w">  </span><span class="c1">// Positive number of children per parent slot. The child-domain size is parent size * dimension.</span>
-</span><span id="__span-22-3"><a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">dimension</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-22-4"><a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a><span class="w">  </span><span class="c1">// Validity for the parent slots in this layer.</span>
-</span><span id="__span-22-5"><a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a><span class="w">  </span><span class="n">SparseValiditySet</span><span class="w"> </span><span class="na">validity</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-22-6"><a id="__codelineno-22-6" name="__codelineno-22-6" href="#__codelineno-22-6"></a>
-</span><span id="__span-22-7"><a id="__codelineno-22-7" name="__codelineno-22-7" href="#__codelineno-22-7"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">SparseFixedSizeListLayer</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="w">  </span><span class="c1">// Positive number of children per parent slot. The child-domain size is parent size * dimension.</span>
+</span><span id="__span-23-3"><a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">dimension</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-23-4"><a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a><span class="w">  </span><span class="c1">// Validity for the parent slots in this layer.</span>
+</span><span id="__span-23-5"><a id="__codelineno-23-5" name="__codelineno-23-5" href="#__codelineno-23-5"></a><span class="w">  </span><span class="n">SparseValiditySet</span><span class="w"> </span><span class="na">validity</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-23-6"><a id="__codelineno-23-6" name="__codelineno-23-6" href="#__codelineno-23-6"></a>
+</span><span id="__span-23-7"><a id="__codelineno-23-7" name="__codelineno-23-7" href="#__codelineno-23-7"></a><span class="p">}</span>
 </span></code></pre></div>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">SparseValiditySet</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="w">  </span><span class="kd">enum</span><span class="w"> </span><span class="n">Meaning</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-23-3"><a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a><span class="w">    </span><span class="na">SPARSE_VALIDITY_UNSPECIFIED</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
-</span><span id="__span-23-4"><a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a><span class="w">    </span><span class="c1">// Stored positions are null; all other positions are valid.</span>
-</span><span id="__span-23-5"><a id="__codelineno-23-5" name="__codelineno-23-5" href="#__codelineno-23-5"></a><span class="w">    </span><span class="na">SPARSE_VALIDITY_NULL_POSITIONS</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-23-6"><a id="__codelineno-23-6" name="__codelineno-23-6" href="#__codelineno-23-6"></a><span class="w">    </span><span class="c1">// Stored positions are valid; all other positions are null.</span>
-</span><span id="__span-23-7"><a id="__codelineno-23-7" name="__codelineno-23-7" href="#__codelineno-23-7"></a><span class="w">    </span><span class="na">SPARSE_VALIDITY_VALID_POSITIONS</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-23-8"><a id="__codelineno-23-8" name="__codelineno-23-8" href="#__codelineno-23-8"></a><span class="w">  </span><span class="p">}</span>
-</span><span id="__span-23-9"><a id="__codelineno-23-9" name="__codelineno-23-9" href="#__codelineno-23-9"></a>
-</span><span id="__span-23-10"><a id="__codelineno-23-10" name="__codelineno-23-10" href="#__codelineno-23-10"></a><span class="w">  </span><span class="n">Meaning</span><span class="w"> </span><span class="na">meaning</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-23-11"><a id="__codelineno-23-11" name="__codelineno-23-11" href="#__codelineno-23-11"></a><span class="w">  </span><span class="cm">/* Required unsigned u64 block encoding of strictly increasing absolute positions.</span>
-</span><span id="__span-23-12"><a id="__codelineno-23-12" name="__codelineno-23-12" href="#__codelineno-23-12"></a><span class="cm">   * The cardinality is num_positions. All values must be below the owning domain's</span>
-</span><span id="__span-23-13"><a id="__codelineno-23-13" name="__codelineno-23-13" href="#__codelineno-23-13"></a><span class="cm">   * derived size. This descriptor is required even when the sequence is empty.</span>
-</span><span id="__span-23-14"><a id="__codelineno-23-14" name="__codelineno-23-14" href="#__codelineno-23-14"></a><span class="cm">   *</span>
-</span><span id="__span-23-15"><a id="__codelineno-23-15" name="__codelineno-23-15" href="#__codelineno-23-15"></a><span class="cm">   * Positions and list counts follow the generic unsigned block contract,</span>
-</span><span id="__span-23-16"><a id="__codelineno-23-16" name="__codelineno-23-16" href="#__codelineno-23-16"></a><span class="cm">   * including empty sequences and payload framing. Counts need not be increasing.</span>
-</span><span id="__span-23-17"><a id="__codelineno-23-17" name="__codelineno-23-17" href="#__codelineno-23-17"></a><span class="cm">   */</span>
-</span><span id="__span-23-18"><a id="__codelineno-23-18" name="__codelineno-23-18" href="#__codelineno-23-18"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">positions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-23-19"><a id="__codelineno-23-19" name="__codelineno-23-19" href="#__codelineno-23-19"></a><span class="w">  </span><span class="c1">// Semantic cardinality of the stored positions.</span>
-</span><span id="__span-23-20"><a id="__codelineno-23-20" name="__codelineno-23-20" href="#__codelineno-23-20"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_positions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
-</span><span id="__span-23-21"><a id="__codelineno-23-21" name="__codelineno-23-21" href="#__codelineno-23-21"></a>
-</span><span id="__span-23-22"><a id="__codelineno-23-22" name="__codelineno-23-22" href="#__codelineno-23-22"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">SparseValiditySet</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="w">  </span><span class="kd">enum</span><span class="w"> </span><span class="n">Meaning</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-24-3"><a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a><span class="w">    </span><span class="na">SPARSE_VALIDITY_UNSPECIFIED</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">;</span>
+</span><span id="__span-24-4"><a id="__codelineno-24-4" name="__codelineno-24-4" href="#__codelineno-24-4"></a><span class="w">    </span><span class="c1">// Stored positions are null; all other positions are valid.</span>
+</span><span id="__span-24-5"><a id="__codelineno-24-5" name="__codelineno-24-5" href="#__codelineno-24-5"></a><span class="w">    </span><span class="na">SPARSE_VALIDITY_NULL_POSITIONS</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-24-6"><a id="__codelineno-24-6" name="__codelineno-24-6" href="#__codelineno-24-6"></a><span class="w">    </span><span class="c1">// Stored positions are valid; all other positions are null.</span>
+</span><span id="__span-24-7"><a id="__codelineno-24-7" name="__codelineno-24-7" href="#__codelineno-24-7"></a><span class="w">    </span><span class="na">SPARSE_VALIDITY_VALID_POSITIONS</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-24-8"><a id="__codelineno-24-8" name="__codelineno-24-8" href="#__codelineno-24-8"></a><span class="w">  </span><span class="p">}</span>
+</span><span id="__span-24-9"><a id="__codelineno-24-9" name="__codelineno-24-9" href="#__codelineno-24-9"></a>
+</span><span id="__span-24-10"><a id="__codelineno-24-10" name="__codelineno-24-10" href="#__codelineno-24-10"></a><span class="w">  </span><span class="n">Meaning</span><span class="w"> </span><span class="na">meaning</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-24-11"><a id="__codelineno-24-11" name="__codelineno-24-11" href="#__codelineno-24-11"></a><span class="w">  </span><span class="cm">/* Required unsigned u64 block encoding of strictly increasing absolute positions.</span>
+</span><span id="__span-24-12"><a id="__codelineno-24-12" name="__codelineno-24-12" href="#__codelineno-24-12"></a><span class="cm">   * The cardinality is num_positions. All values must be below the owning domain's</span>
+</span><span id="__span-24-13"><a id="__codelineno-24-13" name="__codelineno-24-13" href="#__codelineno-24-13"></a><span class="cm">   * derived size. This descriptor is required even when the sequence is empty.</span>
+</span><span id="__span-24-14"><a id="__codelineno-24-14" name="__codelineno-24-14" href="#__codelineno-24-14"></a><span class="cm">   *</span>
+</span><span id="__span-24-15"><a id="__codelineno-24-15" name="__codelineno-24-15" href="#__codelineno-24-15"></a><span class="cm">   * Positions and list counts follow the generic unsigned block contract,</span>
+</span><span id="__span-24-16"><a id="__codelineno-24-16" name="__codelineno-24-16" href="#__codelineno-24-16"></a><span class="cm">   * including empty sequences and payload framing. Counts need not be increasing.</span>
+</span><span id="__span-24-17"><a id="__codelineno-24-17" name="__codelineno-24-17" href="#__codelineno-24-17"></a><span class="cm">   */</span>
+</span><span id="__span-24-18"><a id="__codelineno-24-18" name="__codelineno-24-18" href="#__codelineno-24-18"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">positions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-24-19"><a id="__codelineno-24-19" name="__codelineno-24-19" href="#__codelineno-24-19"></a><span class="w">  </span><span class="c1">// Semantic cardinality of the stored positions.</span>
+</span><span id="__span-24-20"><a id="__codelineno-24-20" name="__codelineno-24-20" href="#__codelineno-24-20"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_positions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+</span><span id="__span-24-21"><a id="__codelineno-24-21" name="__codelineno-24-21" href="#__codelineno-24-21"></a>
+</span><span id="__span-24-22"><a id="__codelineno-24-22" name="__codelineno-24-22" href="#__codelineno-24-22"></a><span class="p">}</span>
 </span></code></pre></div>
 <h3 id="constant-page-layout">Constant Page Layout<a class="headerlink" href="#constant-page-layout" title="Permanent link">&para;</a></h3>
 <p>This layout is used when all (visible) values in the page are the same scalar value.</p>
@@ -1364,35 +1543,35 @@ we can distinguish between null structs, null lists, empty lists, and null value
 <p>Note: We currently store rep levels in the first buffer with a flat layout of 16-bit values and def levels
 in the second buffer with a flat layout of 16-bit values. This will likely change in future versions.</p>
 <h4 id="protobuf_2">Protobuf<a class="headerlink" href="#protobuf_2" title="Permanent link">&para;</a></h4>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">ConstantLayout</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="w">  </span><span class="c1">// The meaning of each repdef layer, used to interpret repdef buffers correctly</span>
-</span><span id="__span-24-3"><a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a><span class="w">  </span><span class="k">repeated</span><span class="w"> </span><span class="n">RepDefLayer</span><span class="w"> </span><span class="na">layers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="p">;</span>
-</span><span id="__span-24-4"><a id="__codelineno-24-4" name="__codelineno-24-4" href="#__codelineno-24-4"></a>
-</span><span id="__span-24-5"><a id="__codelineno-24-5" name="__codelineno-24-5" href="#__codelineno-24-5"></a><span class="w">  </span><span class="cm">/* Inline fixed-width scalar value bytes.</span>
-</span><span id="__span-24-6"><a id="__codelineno-24-6" name="__codelineno-24-6" href="#__codelineno-24-6"></a><span class="cm">   *</span>
-</span><span id="__span-24-7"><a id="__codelineno-24-7" name="__codelineno-24-7" href="#__codelineno-24-7"></a><span class="cm">   * This MUST only be used for types where a single non-null element is represented by a single</span>
-</span><span id="__span-24-8"><a id="__codelineno-24-8" name="__codelineno-24-8" href="#__codelineno-24-8"></a><span class="cm">   * fixed-width Arrow value buffer (i.e. no offsets buffer, no child data).</span>
-</span><span id="__span-24-9"><a id="__codelineno-24-9" name="__codelineno-24-9" href="#__codelineno-24-9"></a><span class="cm">   *</span>
-</span><span id="__span-24-10"><a id="__codelineno-24-10" name="__codelineno-24-10" href="#__codelineno-24-10"></a><span class="cm">   * Constraints:</span>
-</span><span id="__span-24-11"><a id="__codelineno-24-11" name="__codelineno-24-11" href="#__codelineno-24-11"></a><span class="cm">   * - MUST be absent for an all-null page</span>
-</span><span id="__span-24-12"><a id="__codelineno-24-12" name="__codelineno-24-12" href="#__codelineno-24-12"></a><span class="cm">   * - MUST be &lt;= 32 bytes if present</span>
-</span><span id="__span-24-13"><a id="__codelineno-24-13" name="__codelineno-24-13" href="#__codelineno-24-13"></a><span class="cm">   */</span>
-</span><span id="__span-24-14"><a id="__codelineno-24-14" name="__codelineno-24-14" href="#__codelineno-24-14"></a><span class="w">  </span><span class="k">optional</span><span class="w"> </span><span class="kt">bytes</span><span class="w"> </span><span class="na">inline_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">6</span><span class="p">;</span>
-</span><span id="__span-24-15"><a id="__codelineno-24-15" name="__codelineno-24-15" href="#__codelineno-24-15"></a>
-</span><span id="__span-24-16"><a id="__codelineno-24-16" name="__codelineno-24-16" href="#__codelineno-24-16"></a><span class="w">  </span><span class="cm">/* Optional compression algorithm used for the repetition buffer.</span>
-</span><span id="__span-24-17"><a id="__codelineno-24-17" name="__codelineno-24-17" href="#__codelineno-24-17"></a><span class="cm">   * If absent, repetition levels are stored as raw u16 values.</span>
-</span><span id="__span-24-18"><a id="__codelineno-24-18" name="__codelineno-24-18" href="#__codelineno-24-18"></a><span class="cm">   */</span>
-</span><span id="__span-24-19"><a id="__codelineno-24-19" name="__codelineno-24-19" href="#__codelineno-24-19"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">rep_compression</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">7</span><span class="p">;</span>
-</span><span id="__span-24-20"><a id="__codelineno-24-20" name="__codelineno-24-20" href="#__codelineno-24-20"></a><span class="w">  </span><span class="cm">/* Optional compression algorithm used for the definition buffer.</span>
-</span><span id="__span-24-21"><a id="__codelineno-24-21" name="__codelineno-24-21" href="#__codelineno-24-21"></a><span class="cm">   * If absent, definition levels are stored as raw u16 values.</span>
-</span><span id="__span-24-22"><a id="__codelineno-24-22" name="__codelineno-24-22" href="#__codelineno-24-22"></a><span class="cm">   */</span>
-</span><span id="__span-24-23"><a id="__codelineno-24-23" name="__codelineno-24-23" href="#__codelineno-24-23"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">def_compression</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">8</span><span class="p">;</span>
-</span><span id="__span-24-24"><a id="__codelineno-24-24" name="__codelineno-24-24" href="#__codelineno-24-24"></a><span class="w">  </span><span class="c1">// Number of values in repetition buffer after decompression.</span>
-</span><span id="__span-24-25"><a id="__codelineno-24-25" name="__codelineno-24-25" href="#__codelineno-24-25"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_rep_values</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">9</span><span class="p">;</span>
-</span><span id="__span-24-26"><a id="__codelineno-24-26" name="__codelineno-24-26" href="#__codelineno-24-26"></a><span class="w">  </span><span class="c1">// Number of values in definition buffer after decompression.</span>
-</span><span id="__span-24-27"><a id="__codelineno-24-27" name="__codelineno-24-27" href="#__codelineno-24-27"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_def_values</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">10</span><span class="p">;</span>
-</span><span id="__span-24-28"><a id="__codelineno-24-28" name="__codelineno-24-28" href="#__codelineno-24-28"></a>
-</span><span id="__span-24-29"><a id="__codelineno-24-29" name="__codelineno-24-29" href="#__codelineno-24-29"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">ConstantLayout</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-25-2"><a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a><span class="w">  </span><span class="c1">// The meaning of each repdef layer, used to interpret repdef buffers correctly</span>
+</span><span id="__span-25-3"><a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a><span class="w">  </span><span class="k">repeated</span><span class="w"> </span><span class="n">RepDefLayer</span><span class="w"> </span><span class="na">layers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="p">;</span>
+</span><span id="__span-25-4"><a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a>
+</span><span id="__span-25-5"><a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a><span class="w">  </span><span class="cm">/* Inline fixed-width scalar value bytes.</span>
+</span><span id="__span-25-6"><a id="__codelineno-25-6" name="__codelineno-25-6" href="#__codelineno-25-6"></a><span class="cm">   *</span>
+</span><span id="__span-25-7"><a id="__codelineno-25-7" name="__codelineno-25-7" href="#__codelineno-25-7"></a><span class="cm">   * This MUST only be used for types where a single non-null element is represented by a single</span>
+</span><span id="__span-25-8"><a id="__codelineno-25-8" name="__codelineno-25-8" href="#__codelineno-25-8"></a><span class="cm">   * fixed-width Arrow value buffer (i.e. no offsets buffer, no child data).</span>
+</span><span id="__span-25-9"><a id="__codelineno-25-9" name="__codelineno-25-9" href="#__codelineno-25-9"></a><span class="cm">   *</span>
+</span><span id="__span-25-10"><a id="__codelineno-25-10" name="__codelineno-25-10" href="#__codelineno-25-10"></a><span class="cm">   * Constraints:</span>
+</span><span id="__span-25-11"><a id="__codelineno-25-11" name="__codelineno-25-11" href="#__codelineno-25-11"></a><span class="cm">   * - MUST be absent for an all-null page</span>
+</span><span id="__span-25-12"><a id="__codelineno-25-12" name="__codelineno-25-12" href="#__codelineno-25-12"></a><span class="cm">   * - MUST be &lt;= 32 bytes if present</span>
+</span><span id="__span-25-13"><a id="__codelineno-25-13" name="__codelineno-25-13" href="#__codelineno-25-13"></a><span class="cm">   */</span>
+</span><span id="__span-25-14"><a id="__codelineno-25-14" name="__codelineno-25-14" href="#__codelineno-25-14"></a><span class="w">  </span><span class="k">optional</span><span class="w"> </span><span class="kt">bytes</span><span class="w"> </span><span class="na">inline_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">6</span><span class="p">;</span>
+</span><span id="__span-25-15"><a id="__codelineno-25-15" name="__codelineno-25-15" href="#__codelineno-25-15"></a>
+</span><span id="__span-25-16"><a id="__codelineno-25-16" name="__codelineno-25-16" href="#__codelineno-25-16"></a><span class="w">  </span><span class="cm">/* Optional compression algorithm used for the repetition buffer.</span>
+</span><span id="__span-25-17"><a id="__codelineno-25-17" name="__codelineno-25-17" href="#__codelineno-25-17"></a><span class="cm">   * If absent, repetition levels are stored as raw u16 values.</span>
+</span><span id="__span-25-18"><a id="__codelineno-25-18" name="__codelineno-25-18" href="#__codelineno-25-18"></a><span class="cm">   */</span>
+</span><span id="__span-25-19"><a id="__codelineno-25-19" name="__codelineno-25-19" href="#__codelineno-25-19"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">rep_compression</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">7</span><span class="p">;</span>
+</span><span id="__span-25-20"><a id="__codelineno-25-20" name="__codelineno-25-20" href="#__codelineno-25-20"></a><span class="w">  </span><span class="cm">/* Optional compression algorithm used for the definition buffer.</span>
+</span><span id="__span-25-21"><a id="__codelineno-25-21" name="__codelineno-25-21" href="#__codelineno-25-21"></a><span class="cm">   * If absent, definition levels are stored as raw u16 values.</span>
+</span><span id="__span-25-22"><a id="__codelineno-25-22" name="__codelineno-25-22" href="#__codelineno-25-22"></a><span class="cm">   */</span>
+</span><span id="__span-25-23"><a id="__codelineno-25-23" name="__codelineno-25-23" href="#__codelineno-25-23"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">def_compression</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">8</span><span class="p">;</span>
+</span><span id="__span-25-24"><a id="__codelineno-25-24" name="__codelineno-25-24" href="#__codelineno-25-24"></a><span class="w">  </span><span class="c1">// Number of values in repetition buffer after decompression.</span>
+</span><span id="__span-25-25"><a id="__codelineno-25-25" name="__codelineno-25-25" href="#__codelineno-25-25"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_rep_values</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">9</span><span class="p">;</span>
+</span><span id="__span-25-26"><a id="__codelineno-25-26" name="__codelineno-25-26" href="#__codelineno-25-26"></a><span class="w">  </span><span class="c1">// Number of values in definition buffer after decompression.</span>
+</span><span id="__span-25-27"><a id="__codelineno-25-27" name="__codelineno-25-27" href="#__codelineno-25-27"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">num_def_values</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">10</span><span class="p">;</span>
+</span><span id="__span-25-28"><a id="__codelineno-25-28" name="__codelineno-25-28" href="#__codelineno-25-28"></a>
+</span><span id="__span-25-29"><a id="__codelineno-25-29" name="__codelineno-25-29" href="#__codelineno-25-29"></a><span class="p">}</span>
 </span></code></pre></div>
 <p>All we need to know is the meaning of each rep/def level and (when present) the inline scalar value bytes.</p>
 <h3 id="blob-page-layout">Blob Page Layout<a class="headerlink" href="#blob-page-layout" title="Permanent link">&para;</a></h3>
@@ -1410,16 +1589,16 @@ value is null and the position is the definition level.</p>
 or larger.</p>
 <p>This layout has no buffers of its own and merely wraps an inner layout.</p>
 <h4 id="protobuf_3">Protobuf<a class="headerlink" href="#protobuf_3" title="Permanent link">&para;</a></h4>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">BlobLayout</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-25-2"><a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a><span class="w">  </span><span class="c1">// The inner layout used to store the descriptions</span>
-</span><span id="__span-25-3"><a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a><span class="w">  </span><span class="n">PageLayout</span><span class="w"> </span><span class="na">inner_layout</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-25-4"><a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a><span class="w">  </span><span class="cm">/* The meaning of each repdef layer, used to interpret repdef buffers correctly</span>
-</span><span id="__span-25-5"><a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a><span class="cm">   *</span>
-</span><span id="__span-25-6"><a id="__codelineno-25-6" name="__codelineno-25-6" href="#__codelineno-25-6"></a><span class="cm">   * The inner layout's repdef layers will always be 1 all valid item layer</span>
-</span><span id="__span-25-7"><a id="__codelineno-25-7" name="__codelineno-25-7" href="#__codelineno-25-7"></a><span class="cm">   */</span>
-</span><span id="__span-25-8"><a id="__codelineno-25-8" name="__codelineno-25-8" href="#__codelineno-25-8"></a><span class="w">  </span><span class="k">repeated</span><span class="w"> </span><span class="n">RepDefLayer</span><span class="w"> </span><span class="na">layers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-25-9"><a id="__codelineno-25-9" name="__codelineno-25-9" href="#__codelineno-25-9"></a>
-</span><span id="__span-25-10"><a id="__codelineno-25-10" name="__codelineno-25-10" href="#__codelineno-25-10"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">BlobLayout</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a><span class="w">  </span><span class="c1">// The inner layout used to store the descriptions</span>
+</span><span id="__span-26-3"><a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a><span class="w">  </span><span class="n">PageLayout</span><span class="w"> </span><span class="na">inner_layout</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-26-4"><a id="__codelineno-26-4" name="__codelineno-26-4" href="#__codelineno-26-4"></a><span class="w">  </span><span class="cm">/* The meaning of each repdef layer, used to interpret repdef buffers correctly</span>
+</span><span id="__span-26-5"><a id="__codelineno-26-5" name="__codelineno-26-5" href="#__codelineno-26-5"></a><span class="cm">   *</span>
+</span><span id="__span-26-6"><a id="__codelineno-26-6" name="__codelineno-26-6" href="#__codelineno-26-6"></a><span class="cm">   * The inner layout's repdef layers will always be 1 all valid item layer</span>
+</span><span id="__span-26-7"><a id="__codelineno-26-7" name="__codelineno-26-7" href="#__codelineno-26-7"></a><span class="cm">   */</span>
+</span><span id="__span-26-8"><a id="__codelineno-26-8" name="__codelineno-26-8" href="#__codelineno-26-8"></a><span class="w">  </span><span class="k">repeated</span><span class="w"> </span><span class="n">RepDefLayer</span><span class="w"> </span><span class="na">layers</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-26-9"><a id="__codelineno-26-9" name="__codelineno-26-9" href="#__codelineno-26-9"></a>
+</span><span id="__span-26-10"><a id="__codelineno-26-10" name="__codelineno-26-10" href="#__codelineno-26-10"></a><span class="p">}</span>
 </span></code></pre></div>
 <p>Since we smuggle the validity into the descriptions we don't need to store it in the inner layout and so the
 rep/def meaning is stored in the blob layout and the rep/def meaning in the inner layout will be 1 all valid item
@@ -1443,7 +1622,10 @@ access but will prevent the ability to read a single field at a time. This is us
 are always accessed together.</p>
 <p>Packed struct is always opt-in (see section on configuration below).</p>
 <p>In Lance 2.1, packed struct is limited to fixed-width children (<code>PackedStruct</code>).
-Starting with Lance 2.2, variable-width children are also supported via <code>VariablePackedStruct</code>.</p>
+Starting with Lance 2.2, variable-width children are also supported via <code>VariablePackedStruct</code>.
+In unstable Lance 2.3 planar pages, <code>VariablePackedStruct</code> may also be promoted to fixed-width
+<code>ZippedValues</code> when all children are fixed-width (including zero-byte <code>Constant</code> and fixed-length
+<code>Variable(Range)</code> children); see <a href="#per-value-packed-struct-constant-and-fixed-length-variable-values">Per-Value Packed Struct, Constant, and Fixed-Length Variable Values</a>.</p>
 <h3 id="fixed-size-list">Fixed Size List<a class="headerlink" href="#fixed-size-list" title="Permanent link">&para;</a></h3>
 <p>Fixed size lists are an Arrow data type that needs specialized handling at the structural level. If the underlying
 data type is primitive then the fixed size list will be primitive (e.g. a tensor). If the underlying data type
@@ -1590,9 +1772,9 @@ until we find the point that would exceed 4,096 bytes and then use the most rece
 we have passed.</p>
 <p>Lance 2.1 and 2.2 store each variable-width mini-block in the legacy interleaved form. <code>Variable.offsets</code> is a
 plain <code>Flat</code> encoding, and each chunk has one buffer:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a>chunk buffer
-</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a>├── chunk-relative offsets
-</span><span id="__span-26-3"><a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a>└── value bytes
+<div class="language-text highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>chunk buffer
+</span><span id="__span-27-2"><a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>├── chunk-relative offsets
+</span><span id="__span-27-3"><a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a>└── value bytes
 </span></code></pre></div>
 <p>The first legacy offset points past the offset table to the first value byte. The chunk is padded to an 8-byte
 boundary.</p>
@@ -1606,9 +1788,9 @@ the first offset, then collects range, delta, run and bounded-cardinality statis
 permitted codecs over the complete family of chunks, including metadata and aligned payload costs, and selects one
 codec for the page. The writer serializes both the legacy and selected generic candidates and emits the generic
 candidate only when its complete serialized size is strictly smaller. A tie preserves the legacy bytes.</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a>metadata-only offset codec       payload-bearing offset codec
-</span><span id="__span-27-2"><a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>└── value buffer                 ├── offset payload buffer
-</span><span id="__span-27-3"><a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a>                                 └── value buffer
+<div class="language-text highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>metadata-only offset codec       payload-bearing offset codec
+</span><span id="__span-28-2"><a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a>└── value buffer                 ├── offset payload buffer
+</span><span id="__span-28-3"><a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>                                 └── value buffer
 </span></code></pre></div>
 <p>A non-<code>Flat</code> <code>Variable.offsets</code> descriptor identifies this generic form and follows the
 <a href="#generic-unsigned-blocks">generic unsigned block contract</a>. <code>Flat</code> remains the legacy interleaved signal; writers
@@ -1626,12 +1808,12 @@ scalar of the declared width. <code>Range</code> and other metadata-only express
 <code>MonotonicDelta(Constant)</code>. Each payload-bearing root consumes exactly one buffer. RLE and dictionary roots frame
 their children inside that buffer. These rules apply to both variable-width offsets and sparse structural sequences.</p>
 <p>The generic fixed-width decoder accepts one composite root at most:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a>generic unsigned block root
-</span><span id="__span-28-2"><a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a>├── leaf: Flat, Constant, Range, InlineBitpacking, OutOfLineBitpacking
-</span><span id="__span-28-3"><a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>├── MonotonicDelta(leaf)
-</span><span id="__span-28-4"><a id="__codelineno-28-4" name="__codelineno-28-4" href="#__codelineno-28-4"></a>├── General(Flat)
-</span><span id="__span-28-5"><a id="__codelineno-28-5" name="__codelineno-28-5" href="#__codelineno-28-5"></a>├── Rle(values=leaf, run_lengths=u32 leaf)
-</span><span id="__span-28-6"><a id="__codelineno-28-6" name="__codelineno-28-6" href="#__codelineno-28-6"></a>└── Dictionary(indices=u32 leaf, items=sequence-width leaf)
+<div class="language-text highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a>generic unsigned block root
+</span><span id="__span-29-2"><a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>├── leaf: Flat, Constant, Range, InlineBitpacking, OutOfLineBitpacking
+</span><span id="__span-29-3"><a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a>├── MonotonicDelta(leaf)
+</span><span id="__span-29-4"><a id="__codelineno-29-4" name="__codelineno-29-4" href="#__codelineno-29-4"></a>├── General(Flat)
+</span><span id="__span-29-5"><a id="__codelineno-29-5" name="__codelineno-29-5" href="#__codelineno-29-5"></a>├── Rle(values=leaf, run_lengths=u32 leaf)
+</span><span id="__span-29-6"><a id="__codelineno-29-6" name="__codelineno-29-6" href="#__codelineno-29-6"></a>└── Dictionary(indices=u32 leaf, items=sequence-width leaf)
 </span></code></pre></div>
 <p><code>Range</code> and <code>MonotonicDelta</code> require <code>num_values &gt;= 2</code>; <code>MonotonicDelta</code> decodes <code>num_values - 1</code> child values.</p>
 <p>When either RLE child has a payload, the frame starts with the <code>values</code> payload length as an 8-byte
@@ -1658,46 +1840,46 @@ Other containers, such as all-null encodings, define their own Constant semantic
 <p>Range is a metadata-only block encoding for unsigned <code>u32</code> and <code>u64</code> arithmetic sequences of at least two values.
 It stores the first value and a positive step; the containing block supplies the number of values. Readers compute
 value <code>i</code> as <code>start + step * i</code> and reject invalid widths or arithmetic overflow.</p>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a><span class="cm">/* A metadata-only arithmetic sequence for unstable Lance 2.3 only.</span>
-</span><span id="__span-29-2"><a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a><span class="cm"> *</span>
-</span><span id="__span-29-3"><a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a><span class="cm"> * The value at index i is `start + step * i`. The container supplies the</span>
-</span><span id="__span-29-4"><a id="__codelineno-29-4" name="__codelineno-29-4" href="#__codelineno-29-4"></a><span class="cm"> * number of values. Writers use this encoding only when step is positive and</span>
-</span><span id="__span-29-5"><a id="__codelineno-29-5" name="__codelineno-29-5" href="#__codelineno-29-5"></a><span class="cm"> * the final value fits in the declared bit width. The sequence must contain</span>
-</span><span id="__span-29-6"><a id="__codelineno-29-6" name="__codelineno-29-6" href="#__codelineno-29-6"></a><span class="cm"> * at least two values; empty and singleton sequences use Constant.</span>
-</span><span id="__span-29-7"><a id="__codelineno-29-7" name="__codelineno-29-7" href="#__codelineno-29-7"></a><span class="cm"> *</span>
-</span><span id="__span-29-8"><a id="__codelineno-29-8" name="__codelineno-29-8" href="#__codelineno-29-8"></a><span class="cm"> * The input is a u32 or u64 fixed-width data block.</span>
-</span><span id="__span-29-9"><a id="__codelineno-29-9" name="__codelineno-29-9" href="#__codelineno-29-9"></a><span class="cm"> * There is no output buffer.</span>
-</span><span id="__span-29-10"><a id="__codelineno-29-10" name="__codelineno-29-10" href="#__codelineno-29-10"></a><span class="cm"> */</span>
-</span><span id="__span-29-11"><a id="__codelineno-29-11" name="__codelineno-29-11" href="#__codelineno-29-11"></a><span class="kd">message</span><span class="w"> </span><span class="nc">Range</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-29-12"><a id="__codelineno-29-12" name="__codelineno-29-12" href="#__codelineno-29-12"></a><span class="w">  </span><span class="c1">// The width of each decompressed value. Must be 32 or 64.</span>
-</span><span id="__span-29-13"><a id="__codelineno-29-13" name="__codelineno-29-13" href="#__codelineno-29-13"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">uncompressed_bits_per_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-29-14"><a id="__codelineno-29-14" name="__codelineno-29-14" href="#__codelineno-29-14"></a><span class="w">  </span><span class="c1">// The first value in the sequence.</span>
-</span><span id="__span-29-15"><a id="__codelineno-29-15" name="__codelineno-29-15" href="#__codelineno-29-15"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">start</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-29-16"><a id="__codelineno-29-16" name="__codelineno-29-16" href="#__codelineno-29-16"></a><span class="w">  </span><span class="c1">// The positive difference between adjacent values.</span>
-</span><span id="__span-29-17"><a id="__codelineno-29-17" name="__codelineno-29-17" href="#__codelineno-29-17"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">step</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
-</span><span id="__span-29-18"><a id="__codelineno-29-18" name="__codelineno-29-18" href="#__codelineno-29-18"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="cm">/* A metadata-only arithmetic sequence for unstable Lance 2.3 only.</span>
+</span><span id="__span-30-2"><a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a><span class="cm"> *</span>
+</span><span id="__span-30-3"><a id="__codelineno-30-3" name="__codelineno-30-3" href="#__codelineno-30-3"></a><span class="cm"> * The value at index i is `start + step * i`. The container supplies the</span>
+</span><span id="__span-30-4"><a id="__codelineno-30-4" name="__codelineno-30-4" href="#__codelineno-30-4"></a><span class="cm"> * number of values. Writers use this encoding only when step is positive and</span>
+</span><span id="__span-30-5"><a id="__codelineno-30-5" name="__codelineno-30-5" href="#__codelineno-30-5"></a><span class="cm"> * the final value fits in the declared bit width. The sequence must contain</span>
+</span><span id="__span-30-6"><a id="__codelineno-30-6" name="__codelineno-30-6" href="#__codelineno-30-6"></a><span class="cm"> * at least two values; empty and singleton sequences use Constant.</span>
+</span><span id="__span-30-7"><a id="__codelineno-30-7" name="__codelineno-30-7" href="#__codelineno-30-7"></a><span class="cm"> *</span>
+</span><span id="__span-30-8"><a id="__codelineno-30-8" name="__codelineno-30-8" href="#__codelineno-30-8"></a><span class="cm"> * The input is a u32 or u64 fixed-width data block.</span>
+</span><span id="__span-30-9"><a id="__codelineno-30-9" name="__codelineno-30-9" href="#__codelineno-30-9"></a><span class="cm"> * There is no output buffer.</span>
+</span><span id="__span-30-10"><a id="__codelineno-30-10" name="__codelineno-30-10" href="#__codelineno-30-10"></a><span class="cm"> */</span>
+</span><span id="__span-30-11"><a id="__codelineno-30-11" name="__codelineno-30-11" href="#__codelineno-30-11"></a><span class="kd">message</span><span class="w"> </span><span class="nc">Range</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-30-12"><a id="__codelineno-30-12" name="__codelineno-30-12" href="#__codelineno-30-12"></a><span class="w">  </span><span class="c1">// The width of each decompressed value. Must be 32 or 64.</span>
+</span><span id="__span-30-13"><a id="__codelineno-30-13" name="__codelineno-30-13" href="#__codelineno-30-13"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">uncompressed_bits_per_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-30-14"><a id="__codelineno-30-14" name="__codelineno-30-14" href="#__codelineno-30-14"></a><span class="w">  </span><span class="c1">// The first value in the sequence.</span>
+</span><span id="__span-30-15"><a id="__codelineno-30-15" name="__codelineno-30-15" href="#__codelineno-30-15"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">start</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-30-16"><a id="__codelineno-30-16" name="__codelineno-30-16" href="#__codelineno-30-16"></a><span class="w">  </span><span class="c1">// The positive difference between adjacent values.</span>
+</span><span id="__span-30-17"><a id="__codelineno-30-17" name="__codelineno-30-17" href="#__codelineno-30-17"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">step</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+</span><span id="__span-30-18"><a id="__codelineno-30-18" name="__codelineno-30-18" href="#__codelineno-30-18"></a><span class="p">}</span>
 </span></code></pre></div>
 <h3 id="monotonicdelta">MonotonicDelta<a class="headerlink" href="#monotonicdelta" title="Permanent link">&para;</a></h3>
 <p>MonotonicDelta encodes a non-decreasing unsigned <code>u32</code> or <code>u64</code> sequence as its first value and the <code>n - 1</code>
 adjacent differences, requiring at least two input values. A child block codec represents those differences.
 MonotonicDelta has a payload exactly when its child has one. Readers reconstruct values with checked prefix sums.</p>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">MonotonicDelta</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-30-2"><a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a><span class="w">  </span><span class="c1">// The width of each decompressed value. Must be 32 or 64.</span>
-</span><span id="__span-30-3"><a id="__codelineno-30-3" name="__codelineno-30-3" href="#__codelineno-30-3"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">uncompressed_bits_per_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-30-4"><a id="__codelineno-30-4" name="__codelineno-30-4" href="#__codelineno-30-4"></a><span class="w">  </span><span class="c1">// The first uncompressed value.</span>
-</span><span id="__span-30-5"><a id="__codelineno-30-5" name="__codelineno-30-5" href="#__codelineno-30-5"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">base</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-30-6"><a id="__codelineno-30-6" name="__codelineno-30-6" href="#__codelineno-30-6"></a><span class="w">  </span><span class="c1">// Compression applied to the adjacent differences.</span>
-</span><span id="__span-30-7"><a id="__codelineno-30-7" name="__codelineno-30-7" href="#__codelineno-30-7"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">deltas</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
-</span><span id="__span-30-8"><a id="__codelineno-30-8" name="__codelineno-30-8" href="#__codelineno-30-8"></a>
-</span><span id="__span-30-9"><a id="__codelineno-30-9" name="__codelineno-30-9" href="#__codelineno-30-9"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">MonotonicDelta</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a><span class="w">  </span><span class="c1">// The width of each decompressed value. Must be 32 or 64.</span>
+</span><span id="__span-31-3"><a id="__codelineno-31-3" name="__codelineno-31-3" href="#__codelineno-31-3"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">uncompressed_bits_per_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-31-4"><a id="__codelineno-31-4" name="__codelineno-31-4" href="#__codelineno-31-4"></a><span class="w">  </span><span class="c1">// The first uncompressed value.</span>
+</span><span id="__span-31-5"><a id="__codelineno-31-5" name="__codelineno-31-5" href="#__codelineno-31-5"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">base</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-31-6"><a id="__codelineno-31-6" name="__codelineno-31-6" href="#__codelineno-31-6"></a><span class="w">  </span><span class="c1">// Compression applied to the adjacent differences.</span>
+</span><span id="__span-31-7"><a id="__codelineno-31-7" name="__codelineno-31-7" href="#__codelineno-31-7"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">deltas</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+</span><span id="__span-31-8"><a id="__codelineno-31-8" name="__codelineno-31-8" href="#__codelineno-31-8"></a>
+</span><span id="__span-31-9"><a id="__codelineno-31-9" name="__codelineno-31-9" href="#__codelineno-31-9"></a><span class="p">}</span>
 </span></code></pre></div>
 <h3 id="block-dictionary">Block Dictionary<a class="headerlink" href="#block-dictionary" title="Permanent link">&para;</a></h3>
 <p>A block dictionary represents unsigned <code>u32</code> or <code>u64</code> values with a <code>u32</code> indices child and a dictionary-items
 child. Both children are concrete block codecs. When either child has a payload, the outer payload is framed as:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a>u64 indices_payload_bytes
-</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a>u64 items_payload_bytes
-</span><span id="__span-31-3"><a id="__codelineno-31-3" name="__codelineno-31-3" href="#__codelineno-31-3"></a>indices payload
-</span><span id="__span-31-4"><a id="__codelineno-31-4" name="__codelineno-31-4" href="#__codelineno-31-4"></a>dictionary-items payload
+<div class="language-text highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>u64 indices_payload_bytes
+</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>u64 items_payload_bytes
+</span><span id="__span-32-3"><a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a>indices payload
+</span><span id="__span-32-4"><a id="__codelineno-32-4" name="__codelineno-32-4" href="#__codelineno-32-4"></a>dictionary-items payload
 </span></code></pre></div>
 <p>A metadata-only child has a zero framed length. If both children are metadata-only, the dictionary itself has no
 payload. Readers validate the frame boundaries, child widths and cardinalities, and every dictionary index.</p>
@@ -1748,24 +1930,69 @@ to <code>w - 1</code>. Taken in that order, least significant bit first, those w
 to <code>k - 1</code>) occupies bits <code>r * w</code> to <code>(r + 1) * w - 1</code>. Row <code>r</code> of lane <code>l</code> holds value
 <code>O[r / 8] * 16 + (r % 8) * 128 + l</code>, where <code>O = [0, 4, 2, 6, 1, 5, 3, 7]</code>. When <code>w = k</code> the block is still this
 permutation of the values, not a plain copy. A block with <code>w = 0</code> is empty.</p>
-<p>An <code>InlineBitpacking</code> buffer is a mini-block chunk, or a block of at most 1024 values. It is one word of the
-uncompressed width holding <code>w</code>, little-endian, followed by one packed block; for 128-bit values the header is 16 bytes
+<p>A standalone <code>InlineBitpacking</code> buffer holds at most 1024 values. It starts with one little-endian word of the
+uncompressed width holding <code>w</code>, followed by one packed block. For 128-bit values the header is 16 bytes
 and <code>w</code> is from 0 to 128. Each chunk has its own <code>w</code>. A buffer of fewer than 1024 values is zero-padded to 1024 before
 packing, and readers keep the leading values. A buffer that holds no values (<code>num_values = 0</code>) is 0 bytes, with no
 header, and readers return no values without reading it. <code>InlineBitpacking.values</code> must be absent. Readers reject a
 header above the uncompressed width and a packed block of any other length. Lance writers set <code>w</code> to the uncompressed
 width minus the leading zero bits of the bitwise OR of the chunk's values.</p>
-<p>An <code>OutOfLineBitpacking</code> payload of <code>n</code> values packs every block at one width: <code>w</code> is the <code>bits_per_value</code> of its
-<code>values</code> encoding, which must be <code>Flat</code> with no buffer compression. <code>w</code> is from 0 to the uncompressed width, which is
+<p>An <code>OutOfLineBitpacking</code> payload of <code>n</code> values packs every block at one width <code>w</code>. Lance 2.3 stores <code>w</code> in
+<code>compressed_bits_per_value</code>. Writers must set this field even when <code>w = 0</code>, and readers reject a missing width.
+Lance 2.1 and 2.2 store it in <code>values.flat.bits_per_value</code> with no buffer compression.
+<code>w</code> is from 0 to the uncompressed width, which is
 0 to 128 for 128-bit values. Inside a <a href="#generic-unsigned-blocks">generic unsigned block</a>, which only holds <code>u32</code> or
 <code>u64</code> values, <code>w</code> is from 1 to the uncompressed width minus 1. The payload is <code>n / 1024</code> (rounded down) packed blocks
 back to back with no headers, followed by the remaining <code>t</code> values, if any. The tail is either zero-padded to 1024
 values and packed, or stored as <code>t</code> raw little-endian values. Lance writers pack the tail only when the packed block
 is smaller than the raw values; for 128-bit values that is <code>128 * w &lt; 16 * t</code>. Readers pick the tail layout from the
 payload length, treat the tail as raw when both lengths are equal, and reject any other length.</p>
-<p>Bitpacking is, in theory, usable in a full zip context. However, values in this context are so large that shaving
-off a few bits is unlikely to have any meaningful impact. Also, the full-zip context keeps things byte-aligned and
-so we would have to remove at least 8 bits per value.</p>
+<p>Fixed-width Zipped values in unstable Lance 2.3 support out-of-line bitpacking for fixed-size list leaves,
+with one independently addressable frame per row. See <a href="#fixed-size-list-values">Fixed-Size List Values</a>.</p>
+<h3 id="integer-bitpacking">Integer Bitpacking<a class="headerlink" href="#integer-bitpacking" title="Permanent link">&para;</a></h3>
+<p><code>IntegerBitpacking</code> is a value codec in unstable Lance 2.3. It is valid only as the direct
+<code>ChunkedValues.compression</code> in <code>PlanarLayout</code>, with <code>num_buffers = 1</code> and no dictionary. It supports
+8-, 16-, 32-, and 64-bit integer and temporal leaf values. <code>bits_per_value</code> is the leaf's physical width <code>W</code>.
+The codec treats the original value bits as words modulo <code>2^W</code>. Signedness, time unit, and time zone
+are defined by the column schema. The dense or sparse structure determines which slots are null.</p>
+<p>Let <code>n</code> be the value count given by the enclosing mini-block metadata. Each chunk has <code>1 &lt;= n &lt;= 1024</code>.
+The writer uses a uniform power-of-two count for nonfinal chunks on a page, with at most that count
+in the final chunk. The existing mini-block index locates chunks by their byte ranges. Flat pages with
+uniform counts locate a value's chunk by division. The codec can decode each chunk independently.</p>
+<p>The first <code>W / 8</code> bytes of the sole value buffer hold a little-endian control word. Its low two bits
+are the mode, and all remaining bits give the unsigned packed width <code>b</code>. The mode determines the
+reference words and logical residuals that follow. Reference words are little-endian and <code>W</code> bits wide.</p>
+<ul>
+<li>Mode 0 (frame of reference) stores a base word <code>a</code> and <code>n</code> residuals <code>x[i] - a</code>, in value order.
+  Restore <code>x[i]</code> by adding the base to residual <code>i</code>.</li>
+<li>Mode 1 (delta with frame of reference) requires at least two values. It stores the first value <code>x[0]</code>,
+  a reference delta <code>d</code>, and <code>n - 1</code> residuals. Residual <code>i - 1</code> is <code>x[i] - x[i - 1] - d</code> for
+  <code>1 &lt;= i &lt; n</code>. Restore <code>x[i]</code> by adding <code>d</code> and residual <code>i - 1</code> to the restored <code>x[i - 1]</code>.</li>
+</ul>
+<p>All subtractions and additions wrap modulo <code>2^W</code>. The writer chooses the reference words and can
+use any reference for which every residual fits in <code>b</code> bits. A chunk must satisfy both <code>0 &lt;= b &lt;= W</code>
+and the 8186-byte value buffer limit below. At width zero all residuals are zero and the packed
+payload is empty. For delta mode this represents a constant stride, so a reader can compute
+<code>x[i] = x[0] + i * d</code> modulo <code>2^W</code> directly.</p>
+<p>A chunk with <code>n = 1024</code> packs 1024 residual positions. Delta mode requires the entire final residual
+position to be zero. For <code>b &gt; 0</code>, the payload is <code>128 * b</code> bytes organized as little-endian <code>W</code>-bit words.
+Set <code>L = 1024 / W</code> and <code>O = [0, 4, 2, 6, 1, 5, 3, 7]</code>. Lane <code>l</code>, for <code>0 &lt;= l &lt; L</code>, owns words
+<code>j * L + l</code> for <code>0 &lt;= j &lt; b</code>. Read those words in that order, least significant bit first within each
+word. Row <code>r</code>, for <code>0 &lt;= r &lt; W</code>, occupies bits <code>r * b</code> through <code>(r + 1) * b - 1</code> of that lane's
+bit stream. It holds the residual at position <code>O[floor(r / 8)] * 16 + (r mod 8) * 128 + l</code>.
+This ordering applies at <code>b = W</code> whenever the resulting buffer fits the length limit.</p>
+<p>For <code>n &lt; 1024</code>, pack just the logical residuals consecutively, least significant bit first within each
+residual and within each byte. A count of <code>m</code> residuals uses <code>ceil(m * b / 8)</code> bytes. All unused high
+bits in the final payload byte must be zero. This layout also applies to shorter nonfinal chunks.</p>
+<p>The exact value buffer length is <code>2 * (W / 8) + payload_bytes</code> in mode 0 and
+<code>3 * (W / 8) + payload_bytes</code> in mode 1. It must be at most 8186 bytes before the enclosing
+mini-block applies its usual 8-byte buffer alignment. With <code>n = 1024</code> and <code>b = W = 64</code>, the value
+buffer would require 8208 bytes in mode 0 or 8216 bytes in mode 1, so both chunks are invalid.
+Readers reject unsupported leaf widths and locations, invalid counts, modes 2 and 3, widths above
+<code>W</code>, and lengths that differ from the expected length or exceed the maximum. Readers must also reject
+a nonzero final residual position in a 1024-value delta chunk or nonzero unused high bits in the
+final payload byte of a shorter chunk.
+Lance 2.0–2.2 retain their existing value codecs and on-disk representations.</p>
 <h3 id="fsst">Fsst<a class="headerlink" href="#fsst" title="Permanent link">&para;</a></h3>
 <p>Fsst is a fast and transparent compression algorithm for variable-width data. It is the primary compression
 algorithm that we apply to variable-width data.</p>
@@ -1779,6 +2006,8 @@ of values and an array of run lengths. This is currently used in the mini-block 
 should apply run-length encoding we look at the number of runs divided by the number of values. If the ratio is
 below a threshold (by default 0.5) then we apply run-length encoding.</p>
 <h3 id="byte-stream-split-bss">Byte Stream Split (BSS)<a class="headerlink" href="#byte-stream-split-bss" title="Permanent link">&para;</a></h3>
+<p>Lance 2.3 stores the 32- or 64-bit input width in <code>ByteStreamSplit.bits_per_value</code>.
+Lance 2.1 and 2.2 store it in <code>values.flat.bits_per_value</code> with no buffer compression.</p>
 <p>Byte stream split is a compression technique that splits multi-byte values by byte position, creating separate streams
 for each byte position across all values. This is a rudimentary and simple form of translating floating point values
 into a more compressible format because it tends to cluster the mantissa bits together which are often consistent
@@ -1790,27 +2019,30 @@ sensitivity parameter. A sensitivity of 0.0 means never apply BSS and a sensitiv
 <p>ALP (Adaptive Lossless floating-Point) losslessly compresses IEEE-754 <code>f32</code> and <code>f64</code> mini-block values in the
 <strong>unstable Lance 2.3</strong> format. The <code>Alp</code> message declares the value width, 32 or 64 bits. Each chunk stores its
 own reconstruction parameters.</p>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">Alp</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a><span class="w">  </span><span class="c1">// 32 for f32 and 64 for f64</span>
-</span><span id="__span-32-3"><a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a><span class="w">  </span><span class="kt">uint32</span><span class="w"> </span><span class="na">bits_per_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-32-4"><a id="__codelineno-32-4" name="__codelineno-32-4" href="#__codelineno-32-4"></a>
-</span><span id="__span-32-5"><a id="__codelineno-32-5" name="__codelineno-32-5" href="#__codelineno-32-5"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">Alp</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-33-2"><a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a><span class="w">  </span><span class="c1">// 32 for f32 and 64 for f64</span>
+</span><span id="__span-33-3"><a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a><span class="w">  </span><span class="kt">uint32</span><span class="w"> </span><span class="na">bits_per_value</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-33-4"><a id="__codelineno-33-4" name="__codelineno-33-4" href="#__codelineno-33-4"></a>
+</span><span id="__span-33-5"><a id="__codelineno-33-5" name="__codelineno-33-5" href="#__codelineno-33-5"></a><span class="p">}</span>
 </span></code></pre></div>
 <h4 id="alp-chunk-framing">ALP Chunk Framing<a class="headerlink" href="#alp-chunk-framing" title="Permanent link">&para;</a></h4>
-<p>An ALP chunk has four value buffers, so <code>ChunkedValues.num_buffers</code> is <code>4</code>. Their lengths use the <code>u32</code> mini-block
-framing of the <a href="#planar-page-layout">planar page layout</a>. The outer chunk header starts with a little-endian <code>u16</code>
-level count, followed by a little-endian <code>u16</code> byte length for each present repetition and definition stream in
-that order, then four little-endian <code>u32</code> value buffer lengths. The buffers follow in the same order. Sparse
-chunks write zero for the level count, then the four value lengths. The writer aligns the end of the outer
-header and of each buffer to 8 bytes using <code>0xFE</code>. The declared lengths exclude that alignment padding. Empty
+<p>A standalone ALP chunk has four value buffers, so <code>ChunkedValues.num_buffers</code> is <code>4</code>. Their lengths use the
+<code>u32</code> mini-block framing of the <a href="#planar-page-layout">planar page layout</a>. The outer chunk header starts with a
+little-endian <code>u16</code> level count, followed by a little-endian <code>u16</code> byte length for each present repetition and
+definition stream in that order, then four little-endian <code>u32</code> value buffer lengths. The buffers follow in the
+same order. Sparse chunks write zero for the level count, then the four value lengths. The writer aligns the
+end of the outer header and of each buffer to 8 bytes using <code>0xFE</code>. The declared lengths exclude that alignment padding. Empty
 value buffers still have a length entry. When <code>General</code> wraps <code>Alp</code>, decompress value buffer 0 with the declared
 general codec before interpreting its ALP contents.</p>
 <p>Each little-endian <code>u32</code> in the mini-block metadata describes a chunk of <code>8 * ((word &gt;&gt; 4) + 1)</code> bytes including
 alignment. For a non-final chunk of <code>n</code> values, the low four bits store <code>log2(n)</code> and must be nonzero. The final
 chunk gets its count from the page total minus the preceding chunk counts. If its low four bits are nonzero,
 they must agree with that count. The page total comes from <code>ChunkedValues.num_items</code> for dense pages and the
-terminal slot domain for sparse pages. The writer emits 1024 values per chunk, with a shorter final chunk
-if needed. It writes <code>10</code> for a full chunk and <code>0</code> for the shorter final chunk.</p>
+terminal slot domain for sparse pages. The standalone ALP writer emits 1024 values per chunk, with a shorter final
+chunk if needed. It writes <code>10</code> for a full chunk and <code>0</code> for the shorter final chunk.</p>
+<p>For a <a href="#fixed-size-list-values">fixed-size list leaf</a>, the chunk metadata counts whole list values, and the four
+ALP buffers follow any child validity buffers. In the ALP reconstruction below, <code>n</code> counts the flattened leaf
+items in the chunk.</p>
 <p>The reader rejects a mismatched declared buffer count, truncated outer chunk headers, and buffers that extend
 past the chunk boundary. The chunk lengths must sum to the size of the page's chunk data buffer. A zero-value
 call to the ALP codec returns an empty result before inspecting its value buffers.</p>
@@ -1983,11 +2215,11 @@ dictionary encoded, since pcodec stores repeated values cheaply. Values wider th
 mostly-null pages also use the dense mini-block layout, because full zip compresses each value on its own and
 cannot exploit similarity between rows; a request that also sets <code>lance-encoding:structural-encoding=fullzip</code>
 is rejected. Pages of fixed-size lists with null items are stored without pcodec.</p>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">Pcodec</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-33-2"><a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a><span class="w">  </span><span class="c1">// Required untransformed Flat or FixedSizeList encoding of the values.</span>
-</span><span id="__span-33-3"><a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">values</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-33-4"><a id="__codelineno-33-4" name="__codelineno-33-4" href="#__codelineno-33-4"></a>
-</span><span id="__span-33-5"><a id="__codelineno-33-5" name="__codelineno-33-5" href="#__codelineno-33-5"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">Pcodec</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a><span class="w">  </span><span class="c1">// Required untransformed Flat or FixedSizeList encoding of the values.</span>
+</span><span id="__span-34-3"><a id="__codelineno-34-3" name="__codelineno-34-3" href="#__codelineno-34-3"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">values</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-34-4"><a id="__codelineno-34-4" name="__codelineno-34-4" href="#__codelineno-34-4"></a>
+</span><span id="__span-34-5"><a id="__codelineno-34-5" name="__codelineno-34-5" href="#__codelineno-34-5"></a><span class="p">}</span>
 </span></code></pre></div>
 <h3 id="axis-delta-unstable-23">Axis delta (unstable 2.3)<a class="headerlink" href="#axis-delta-unstable-23" title="Permanent link">&para;</a></h3>
 <p><code>AxisDelta</code> wraps a fixed-size-list encoding, optionally nested, whose leaf is
@@ -2005,15 +2237,15 @@ and retain their order and width. No state crosses tensor boundaries.</p>
 compression. General compression retains one frame per tensor. Selecting and
 reading a tensor does not require other tensors; selecting an individual element
 still requires decoding that tensor's frame.</p>
-<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">AxisDelta</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a><span class="w">  </span><span class="c1">// Required untransformed fixed-size-list encoding, retaining the tensor shape.</span>
-</span><span id="__span-34-3"><a id="__codelineno-34-3" name="__codelineno-34-3" href="#__codelineno-34-3"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">values</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
-</span><span id="__span-34-4"><a id="__codelineno-34-4" name="__codelineno-34-4" href="#__codelineno-34-4"></a><span class="w">  </span><span class="c1">// Positive number of positions along the predicted physical axis.</span>
-</span><span id="__span-34-5"><a id="__codelineno-34-5" name="__codelineno-34-5" href="#__codelineno-34-5"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">axis_length</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
-</span><span id="__span-34-6"><a id="__codelineno-34-6" name="__codelineno-34-6" href="#__codelineno-34-6"></a><span class="w">  </span><span class="c1">// Positive number of elements between adjacent positions along that axis.</span>
-</span><span id="__span-34-7"><a id="__codelineno-34-7" name="__codelineno-34-7" href="#__codelineno-34-7"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">inner_stride</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
-</span><span id="__span-34-8"><a id="__codelineno-34-8" name="__codelineno-34-8" href="#__codelineno-34-8"></a>
-</span><span id="__span-34-9"><a id="__codelineno-34-9" name="__codelineno-34-9" href="#__codelineno-34-9"></a><span class="p">}</span>
+<div class="language-protobuf highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a><span class="kd">message</span><span class="w"> </span><span class="nc">AxisDelta</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a><span class="w">  </span><span class="c1">// Required untransformed fixed-size-list encoding, retaining the tensor shape.</span>
+</span><span id="__span-35-3"><a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a><span class="w">  </span><span class="n">CompressiveEncoding</span><span class="w"> </span><span class="na">values</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">;</span>
+</span><span id="__span-35-4"><a id="__codelineno-35-4" name="__codelineno-35-4" href="#__codelineno-35-4"></a><span class="w">  </span><span class="c1">// Positive number of positions along the predicted physical axis.</span>
+</span><span id="__span-35-5"><a id="__codelineno-35-5" name="__codelineno-35-5" href="#__codelineno-35-5"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">axis_length</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">2</span><span class="p">;</span>
+</span><span id="__span-35-6"><a id="__codelineno-35-6" name="__codelineno-35-6" href="#__codelineno-35-6"></a><span class="w">  </span><span class="c1">// Positive number of elements between adjacent positions along that axis.</span>
+</span><span id="__span-35-7"><a id="__codelineno-35-7" name="__codelineno-35-7" href="#__codelineno-35-7"></a><span class="w">  </span><span class="kt">uint64</span><span class="w"> </span><span class="na">inner_stride</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">;</span>
+</span><span id="__span-35-8"><a id="__codelineno-35-8" name="__codelineno-35-8" href="#__codelineno-35-8"></a>
+</span><span id="__span-35-9"><a id="__codelineno-35-9" name="__codelineno-35-9" href="#__codelineno-35-9"></a><span class="p">}</span>
 </span></code></pre></div>
 <h3 id="general">General<a class="headerlink" href="#general" title="Permanent link">&para;</a></h3>
 <p>General compression is a catch-all term for classical opaque compression techniques such as LZ4, ZStandard, Snappy,
@@ -2359,6 +2591,7 @@ improve throughput for highly compressible data, but it may increase random-read
       <a class="ld-toc__h3" href="#monotonicdelta">MonotonicDelta</a>
       <a class="ld-toc__h3" href="#block-dictionary">Block Dictionary</a>
       <a class="ld-toc__h3" href="#bitpacking">Bitpacking</a>
+      <a class="ld-toc__h3" href="#integer-bitpacking">Integer Bitpacking</a>
       <a class="ld-toc__h3" href="#fsst">Fsst</a>
       <a class="ld-toc__h3" href="#run-length-encoding-rle">Run Length Encoding (RLE)</a>
       <a class="ld-toc__h3" href="#byte-stream-split-bss">Byte Stream Split (BSS)</a>

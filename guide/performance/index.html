@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/guide/performance/">
+
 <link rel="icon" href="../../logo/logo.png">
 <link rel="stylesheet" href="../../assets/tokens.css">
 <link rel="stylesheet" href="../../assets/site.css">
@@ -335,7 +336,7 @@ debugging query performance.</p>
 </tbody>
 </table>
 <h3 id="memory-events">Memory Events<a class="headerlink" href="#memory-events" title="Permanent link">&para;</a></h3>
-<p>Memory events are emitted while memory observation is on, which works on Linux only; <a href="../observability/#memory-metrics">Observability</a> describes how <code>LANCE_MEMORY_OBSERVE</code> or a call switches it on, and the index builds it observes. Every stage of an observed build emits an event when it starts and another when it completes, and so does the whole build, which <code>create_index</code> completes only after its commit. All events of one build carry its <code>operation_id</code>, unique within the process, and the <code>pid</code> of the process, which together tell apart builds that run at the same time. Ids start from a random value in every process, so a process that restarts with the same pid, as in a container, does not repeat them. A start without a completion marks work that failed, was cancelled, or was still running when the process died, for example because it exceeded its memory limit. For most scalar indices the <code>load_data</code> stage completes before the index is sorted or trained, so a build that dies in that work leaves only the start of the build itself open. A field without a value, such as the cgroup fields of a process outside a memory cgroup, is left out. In <code>pylance</code>, <code>LANCE_MEMORY_OBSERVE=1 LANCE_LOG="warn,lance::events::memory=info"</code> logs these events and no other Lance events. Peaks are lower bounds and cover the whole process, like the memory metrics.</p>
+<p>Memory events are emitted while memory observation is on, which works on Linux only; <a href="../observability/#memory-metrics">Observability</a> describes how <code>LANCE_MEMORY_OBSERVE</code> or a call switches it on, and the index builds, maintenance operations and writes it observes. Every stage of an observed operation emits an event when it starts and another when it completes, and so does the whole operation; an operation that commits, such as <code>create_index</code> or compaction, completes only after its commit. All events of one operation carry its <code>operation_id</code>, unique within the process, and the <code>pid</code> of the process, which together tell apart operations that run at the same time. Ids start from a random value in every process, so a process that restarts with the same pid, as in a container, does not repeat them. A start without a completion marks work that failed, was cancelled, or was still running when the process died, for example because it exceeded its memory limit. For most scalar indices the <code>load_data</code> stage completes before the index is sorted or trained, so a build that dies in that work leaves only the start of the build itself open. A MemWAL flush is one operation per attempt, so a retried flush starts again with a new <code>operation_id</code>, while a <code>merge_insert</code>, update or delete is one operation over all its attempts, so its retry reports the <code>execute</code> and <code>commit</code> stages again under the same <code>operation_id</code>. A field without a value, such as the cgroup fields of a process outside a memory cgroup, is left out. In <code>pylance</code>, <code>LANCE_MEMORY_OBSERVE=1 LANCE_LOG="warn,lance::events::memory=info"</code> logs these events and no other Lance events. Peaks are lower bounds and cover the whole process, like the memory metrics.</p>
 <table>
 <thead>
 <tr>
@@ -363,22 +364,22 @@ debugging query performance.</p>
 <tr>
 <td><code>lance::memory</code></td>
 <td><code>operation</code></td>
-<td>The observed operation (create_index, merge_index_metadata)</td>
+<td>The observed operation (create_index, merge_index_metadata, compaction, optimize_indices, mem_wal_flush, write, merge_insert, update, delete)</td>
 </tr>
 <tr>
 <td><code>lance::memory</code></td>
 <td><code>index_type</code></td>
-<td>The lowercase type of the index being built (btree, inverted, ivf_pq, ...)</td>
+<td>The lowercase type of the index being built (btree, inverted, ivf_pq, ...), on index builds only</td>
 </tr>
 <tr>
 <td><code>lance::memory</code></td>
 <td><code>stage</code></td>
-<td>The stage of the build, on stage events</td>
+<td>The stage of the operation, on stage events</td>
 </tr>
 <tr>
 <td><code>lance::memory</code></td>
 <td><code>peak_bytes</code></td>
-<td>The peak resident set size of the process while the stage or build ran, on completion events</td>
+<td>The peak resident set size of the process while the stage or operation ran, on completion events</td>
 </tr>
 <tr>
 <td><code>lance::memory</code></td>
@@ -610,10 +611,11 @@ repeatedly reject an oversized entry. Use hit/miss deltas, loader time, and remo
 typically return a lot of data. However, scanning data can use a lot of memory. Scanning is a streaming
 operation but we need enough memory to hold the data that we are scanning. The amount of memory needed is
 largely determined by the <code>io_buffer_size</code> and the <code>batch_size</code> variables.</p>
-<p>Each I/O thread should have enough memory to buffer an entire page of data. Pages today are typically between
-8 and 32 MB. This means, as a rule of thumb, you should generally have about 32MB of memory per I/O thread.
-The default <code>io_buffer_size</code> is 2GB which is enough to buffer 64 pages of data. If you increase the number
-of I/O threads you should also increase the <code>io_buffer_size</code>.</p>
+<p>A scheduler sizes its default read-ahead budget independently of the I/O thread count. On Linux, the default
+is 1/32 of the process's finite cgroup memory limit, between 32 MiB and 2 GiB. When the limit is unavailable,
+the default is 256 MiB. New schedulers reuse the last limit observation for up to one second. An existing
+scheduler keeps the budget it received at construction. Concurrent schedulers each receive a budget. Use <code>io_buffer_size</code> or
+<code>LANCE_DEFAULT_IO_BUFFER_SIZE</code> to set a scan's read-ahead budget explicitly.</p>
 <p>Scans will also decode data (and run any filtering or compute) in parallel on CPU threads. The amount of data
 decoded at any one time is determined by the <code>batch_size</code> and the size of your rows. Each CPU thread will
 need enough memory to hold one batch. Once batches are delivered to your application, they are no longer tracked
@@ -650,7 +652,12 @@ more concurrent requests than scanning one fragment directly. The following cont
 the scan:</p>
 <ul>
 <li><code>fragment_readahead</code> limits how many fragments may have reads scheduled concurrently. Set it to <code>1</code> to match
-  the fragment-level I/O pattern, then increase it if the storage connection has spare bandwidth.</li>
+  the fragment-level I/O pattern, then increase it if the storage connection has spare bandwidth.
+  By default, an indexed scan can read more fragments ahead when their projected columns fit within the
+  byte budget. The estimate uses physical row counts and includes columns needed to recheck the filter.
+  Scans with unknown row counts or variable-width fields use the budget-based fallback. An explicit
+  <code>fragment_readahead</code> takes precedence over <code>LANCE_DEFAULT_FRAGMENT_READAHEAD</code>; either overrides automatic
+  window selection.</li>
 <li><code>LANCE_IO_THREADS</code> limits concurrent storage requests for the process. Cloud stores default to 64, which is
   intended for high-bandwidth, in-region access and can be too aggressive across regions or over the public
   internet.</li>
@@ -704,7 +711,7 @@ uppercase environment variable. The categories are <code>read</code> (GET and HE
 <td>Initial rate</td>
 <td><code>lance_aimd_initial_rate</code></td>
 <td><code>LANCE_AIMD_INITIAL_RATE</code></td>
-<td>2000</td>
+<td>2000 (5000 for native S3 Express reads)</td>
 </tr>
 <tr>
 <td>Min rate</td>
@@ -716,7 +723,7 @@ uppercase environment variable. The categories are <code>read</code> (GET and HE
 <td>Max rate</td>
 <td><code>lance_aimd_max_rate</code></td>
 <td><code>LANCE_AIMD_MAX_RATE</code></td>
-<td>10000 (20000 for native S3 reads)</td>
+<td>10000 (20000 for native S3 and S3 Express reads)</td>
 </tr>
 <tr>
 <td>Decrease factor</td>
@@ -728,7 +735,7 @@ uppercase environment variable. The categories are <code>read</code> (GET and HE
 <td>Additive increment</td>
 <td><code>lance_aimd_additive_increment</code></td>
 <td><code>LANCE_AIMD_ADDITIVE_INCREMENT</code></td>
-<td>300 (600 for native S3 reads)</td>
+<td>300 (600 for native S3 reads; 2000 for native S3 Express reads)</td>
 </tr>
 </tbody>
 </table>
@@ -748,7 +755,7 @@ generic storage option first, then its uppercase environment variable, then its 
 <td>Burst capacity</td>
 <td><code>lance_aimd_burst_capacity</code></td>
 <td><code>LANCE_AIMD_BURST_CAPACITY</code></td>
-<td>100</td>
+<td>100 (250 for native S3 Express reads)</td>
 </tr>
 <tr>
 <td>Max retries</td>
@@ -768,23 +775,59 @@ generic storage option first, then its uppercase environment variable, then its 
 <td><code>LANCE_AIMD_MAX_BACKOFF_MS</code></td>
 <td>300</td>
 </tr>
+<tr>
+<td>Backoff multiplier</td>
+<td><code>lance_aimd_backoff_multiplier</code></td>
+<td><code>LANCE_AIMD_BACKOFF_MULTIPLIER</code></td>
+<td>1.0</td>
+</tr>
 </tbody>
 </table>
+<p>The default multiplier of <code>1.0</code> samples each retry delay uniformly between the
+minimum and maximum. A multiplier greater than <code>1.0</code> grows the upper bound as
+<code>min(max_backoff_ms, min_backoff_ms * multiplier^attempt)</code>, where the first retry
+has attempt <code>0</code>. The delay is sampled between the minimum and that upper bound.
+For example, a minimum of 100 ms and multiplier of 2 give upper bounds of 100,
+200, 400 ms and so on, up to the configured maximum. A zero minimum keeps
+exponential backoff at zero. The multiplier must be finite and at least <code>1.0</code>.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">dataset</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
+</span><span id="__span-5-2"><a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>    <span class="s2">"az://my-container/my-dataset.lance"</span><span class="p">,</span>
+</span><span id="__span-5-3"><a id="__codelineno-5-3" name="__codelineno-5-3" href="#__codelineno-5-3"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-5-4"><a id="__codelineno-5-4" name="__codelineno-5-4" href="#__codelineno-5-4"></a>        <span class="s2">"lance_aimd_min_backoff_ms"</span><span class="p">:</span> <span class="s2">"100"</span><span class="p">,</span>
+</span><span id="__span-5-5"><a id="__codelineno-5-5" name="__codelineno-5-5" href="#__codelineno-5-5"></a>        <span class="s2">"lance_aimd_max_backoff_ms"</span><span class="p">:</span> <span class="s2">"10000"</span><span class="p">,</span>
+</span><span id="__span-5-6"><a id="__codelineno-5-6" name="__codelineno-5-6" href="#__codelineno-5-6"></a>        <span class="s2">"lance_aimd_backoff_multiplier"</span><span class="p">:</span> <span class="s2">"2.0"</span><span class="p">,</span>
+</span><span id="__span-5-7"><a id="__codelineno-5-7" name="__codelineno-5-7" href="#__codelineno-5-7"></a>    <span class="p">},</span>
+</span><span id="__span-5-8"><a id="__codelineno-5-8" name="__codelineno-5-8" href="#__codelineno-5-8"></a><span class="p">)</span>
+</span></code></pre></div>
 <p>Rates are in requests per second. The controller adds the increment after each
 one-second success window. Setting the max rate to <code>0</code> removes the client-side
 ceiling while leaving AIMD feedback active. Cloud stores with the same bucket
 and store parameters share each category's budget within a process.</p>
 <p>For GET and HEAD on general purpose buckets using the built-in S3 client and
 the default AWS endpoint, the read rate grows by 600 requests/s per successful
-window, up to 20,000 requests/s. S3 Express, custom endpoints, OpenDAL, GCS,
-and Azure use the general defaults of 300 and 10,000 requests/s.</p>
-<p>AWS reports at least 11,000 GET/HEAD requests/s per partitioned prefix.
-Each process has its own controller for a given bucket and store configuration.
-Several processes reading the same prefix can therefore exceed a single
-controller's ceiling. To use the previous read settings, set
-<code>lance_aimd_read_additive_increment=300</code> and <code>lance_aimd_read_max_rate=11000</code>
-in the storage options. SDK retries can issue additional HTTP attempts under
-the same READ permit.
+window, up to 20,000 requests/s.</p>
+<p>For GET and HEAD on S3 Express One Zone directory buckets using the built-in S3
+client and the default AWS endpoint, the read burst capacity defaults to 250
+and the read rate starts at 5,000 requests/s, growing by 2,000 requests/s per
+successful one-second window up to 20,000 requests/s. Write, delete, and list
+operations keep the conservative defaults (burst capacity 100, initial rate
+2,000, increment 300, max rate 10,000). Setting <code>lance_aimd_burst_capacity</code> (or
+<code>LANCE_AIMD_BURST_CAPACITY</code>) overrides burst capacity for all four categories.
+To restore the previous S3 Express read settings, set
+<code>lance_aimd_burst_capacity=100</code>, <code>lance_aimd_read_initial_rate=2000</code>,
+<code>lance_aimd_read_additive_increment=300</code>, and <code>lance_aimd_read_max_rate=10000</code>.
+Custom endpoints, OpenDAL, GCS, and Azure use the general defaults of 100
+burst, 2,000 initial, 300 increment, and 10,000 requests/s max rate.</p>
+<p>AWS reports at least 11,000 GET/HEAD requests/s per partitioned prefix on
+general purpose buckets and up to 200,000 GET/HEAD requests/s per S3 Express
+One Zone directory bucket. Each process has its own controller for a given
+bucket and store configuration (and distinct store options create separate
+controllers), so multiple processes or store configurations sharing a bucket
+can exceed a single controller's ceiling. To use the previous general-purpose
+S3 read settings, set <code>lance_aimd_read_additive_increment=300</code> and
+<code>lance_aimd_read_max_rate=11000</code> in the storage options. Read AIMD observes
+outcomes after native SDK retries at one-second window boundaries, so SDK
+retries can issue additional HTTP attempts under the same READ permit.
 See <a href="https://aws.amazon.com/about-aws/whats-new/2026/11/amazon-s3-increases-read-request-rate/">the AWS S3 announcement</a>.</p>
 <h2 id="fragment-sizing">Fragment Sizing<a class="headerlink" href="#fragment-sizing" title="Permanent link">&para;</a></h2>
 <p>A Lance table is a collection of fragments tracked by a manifest. How you size those fragments
@@ -841,7 +884,7 @@ not affect query performance once the index is cached.</p>
 <p>This decoupling means compaction and index building no longer conflict, which is especially
 valuable for tables that are continuously ingesting data while also maintaining indices.</p>
 <p>To enable the FRI, set <code>defer_index_remap=True</code> when compacting:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">dataset</span><span class="o">.</span><span class="n">optimize</span><span class="o">.</span><span class="n">compact_files</span><span class="p">(</span><span class="n">defer_index_remap</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="n">dataset</span><span class="o">.</span><span class="n">optimize</span><span class="o">.</span><span class="n">compact_files</span><span class="p">(</span><span class="n">defer_index_remap</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
 </span></code></pre></div>
 <p>Rust callers can open the FRI for the dataset version they have loaded with
 <code>Dataset::frag_reuse_index()</code>, which returns <code>None</code> when that version has no FRI. The returned
@@ -904,11 +947,11 @@ bitmaps were loaded from disk to satisfy a query.</p>
 <h4 id="ivf-training">IVF Training<a class="headerlink" href="#ivf-training" title="Permanent link">&para;</a></h4>
 <p>The IVF (Inverted File) phase clusters vectors into partitions using KMeans. To train the KMeans model, a sample of the
 dataset is loaded into memory. The size of this sample is determined by:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a>training_data = num_partitions * sample_rate * dimension * sizeof(data_type)
+<div class="language-text highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>training_data = num_partitions * sample_rate * dimension * sizeof(data_type)
 </span></code></pre></div>
 <p>The default <code>sample_rate</code> is 256. For example, with 1024 partitions, 768-dimensional float32 vectors, and the default
 sample rate:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a>1024 * 256 * 768 * 4 bytes = 768 MiB
+<div class="language-text highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a>1024 * 256 * 768 * 4 bytes = 768 MiB
 </span></code></pre></div>
 <p>In addition to the training data, each KMeans iteration allocates membership and distance vectors proportional to the
 number of training vectors (8 bytes per vector). The centroids themselves require <code>num_partitions * dimension *
@@ -918,7 +961,7 @@ comparison.</p>
 <p>The sample of a fixed-size-list vector column is drawn as independent random rows. On object storage this costs about
 one request per sampled row once the sample is sparse, which can dominate training time on large tables. Set
 <code>LANCE_IVF_TRAINING_SAMPLE_BLOCK_ROWS</code> to read the IVF sample as random contiguous runs of that many rows instead:</p>
-<div class="language-shell highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">LANCE_IVF_TRAINING_SAMPLE_BLOCK_ROWS</span><span class="o">=</span><span class="m">64</span>
+<div class="language-shell highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="nb">export</span><span class="w"> </span><span class="nv">LANCE_IVF_TRAINING_SAMPLE_BLOCK_ROWS</span><span class="o">=</span><span class="m">64</span>
 </span></code></pre></div>
 <p>Each run costs about one request, so the request count drops by roughly the run length. Rows inside a run are neighbors
 in the table, so when neighbors are similar (for example consecutive video frames) a longer run trains slightly worse
@@ -932,12 +975,12 @@ dataset. As a result, quantizer training typically requires very little RAM comp
 <p>The final phase scans the entire vector column, transforms each vector (assigning it to an IVF partition and quantizing
 it), and writes the results into per-partition files on disk. This is a streaming operation — data is not accumulated in
 memory.</p>
-<p>The input scan uses a 2 GiB I/O readahead buffer by default (configurable via <code>LANCE_DEFAULT_IO_BUFFER_SIZE</code>) and reads
+<p>The input scan uses the default I/O readahead budget (configurable via <code>LANCE_DEFAULT_IO_BUFFER_SIZE</code>) and reads
 batches of 8,192 rows. Incoming batches are transformed in parallel, with one batch in flight per compute thread (by
 default <code>num_cpus - min(2, num_cpus / 4)</code>; see <a href="#threading-model">Threading Model</a> for the <code>LANCE_IO_CORE_RESERVATION</code>
 and <code>LANCE_CPU_THREADS</code> overrides). Each batch is sorted by partition ID and the slices are written directly to the
 corresponding partition file. The in-flight memory during this phase is roughly:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a>io_readahead_buffer + num_cpu_threads * batch_size * (raw_vector_size + transformed_vector_size)
+<div class="language-text highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>io_readahead_buffer + num_cpu_threads * batch_size * (raw_vector_size + transformed_vector_size)
 </span></code></pre></div>
 <p>Each partition has an open file writer with roughly 8 MiB of accumulation buffer. In practice there shouldn't be that
 much data accumulated in a single partition anyways. Instead, the max accumulation will be roughly the final size of
@@ -946,19 +989,19 @@ vector will have 96 sub-vectors and so the max accumulation will be ~10GB. The a
 <h4 id="storage-requirements_2">Storage Requirements<a class="headerlink" href="#storage-requirements_2" title="Permanent link">&para;</a></h4>
 <p>The on-disk size of a vector index consists of the IVF centroids and the quantized vectors.</p>
 <p>The centroids require:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a>num_partitions * dimension * sizeof(data_type)
+<div class="language-text highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>num_partitions * dimension * sizeof(data_type)
 </span></code></pre></div>
 <p>This is typically small. For example, 10K partitions with 768-dimensional float32 vectors is only 30 MiB.</p>
 <p>The quantized vectors make up the bulk of the index. Each row stores a quantized code plus an 8-byte row ID. The
 exact size depends on the quantizer:</p>
 <p><strong>PQ (Product Quantization):</strong> Each sub-vector is quantized to a single byte, so each row requires
 <code>num_sub_vectors + 8</code> bytes. For example, 100M rows with 96 sub-vectors:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-11-1"><a id="__codelineno-11-1" name="__codelineno-11-1" href="#__codelineno-11-1"></a>100M * (96 + 8) = ~9.7 GiB
+<div class="language-text highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>100M * (96 + 8) = ~9.7 GiB
 </span></code></pre></div>
 <p><strong>SQ (Scalar Quantization):</strong> Each dimension is independently quantized to a single byte, so each row requires
 <code>dimension + 8</code> bytes. SQ preserves more information than PQ but requires more storage. For example, 100M rows with
 768-dimensional vectors:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-12-1"><a id="__codelineno-12-1" name="__codelineno-12-1" href="#__codelineno-12-1"></a>100M * (768 + 8) = ~72.3 GiB
+<div class="language-text highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>100M * (768 + 8) = ~72.3 GiB
 </span></code></pre></div>
 <p><strong>RQ (RaBitQ):</strong> New indexes default to 5 bits per dimension. Every bit width stores a 1-bit sign
 code plus three 4-byte correction factors. Multi-bit indexes also store the remaining bits in
@@ -969,7 +1012,7 @@ ID, the approximate size per row is:</p>
 <li>Multi-bit: <code>dimension / 8 + round_up(dimension, 64) * (num_bits - 1) / 8 + 28</code> bytes</li>
 </ul>
 <p>For example, the default 5-bit index for 100M rows with 768 dimensions requires:</p>
-<div class="language-text highlight"><pre><span></span><code><span id="__span-13-1"><a id="__codelineno-13-1" name="__codelineno-13-1" href="#__codelineno-13-1"></a>100M * (768 / 8 + 768 * 4 / 8 + 28) = ~47.3 GiB
+<div class="language-text highlight"><pre><span></span><code><span id="__span-14-1"><a id="__codelineno-14-1" name="__codelineno-14-1" href="#__codelineno-14-1"></a>100M * (768 / 8 + 768 * 4 / 8 + 28) = ~47.3 GiB
 </span></code></pre></div>
 <p>The 5-bit default retains more information for the higher-fidelity distance estimates used by
 <code>Normal</code> and <code>Accurate</code> search modes, at the cost of more quantization work and index I/O during

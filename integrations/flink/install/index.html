@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/integrations/flink/install/">
+
 <link rel="icon" href="../../../logo/logo.png">
 <link rel="stylesheet" href="../../../assets/tokens.css">
 <link rel="stylesheet" href="../../../assets/site.css">
@@ -321,6 +322,17 @@
     <a href="../../trino/operations/dql/select/">SELECT</a>
       </div>
     </details>
+        
+    <details class="ld-sidenav__sub">
+      <summary class="ld-sidenav__sub-toggle">
+        <span>Procedures</span>
+        <svg class="ld-sidenav__chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+      </summary>
+      <div class="ld-sidenav__sub-items">
+        
+    <a href="../../trino/operations/procedures/vacuum/">VACUUM</a>
+      </div>
+    </details>
       </div>
     </details>
   </div>
@@ -341,6 +353,10 @@
     <a href="../../context/guide/rollouts/">Rollouts (RolloutDB)</a>
         
     <a href="../../context/guide/storage/">Storage backends</a>
+        
+    <a href="../../context/guide/sql/">SQL queries</a>
+        
+    <a href="../../context/guide/sql-tpch/">TPC-H benchmark</a>
         
     <a href="../../context/guide/development/">Development</a>
       </div>
@@ -375,6 +391,12 @@
     <a href="../../context/design/auto-dream/">Auto-dream</a>
         
     <a href="../../context/design/using-datagen-store/">Using the datagen store</a>
+        
+    <a href="../../context/design/sql-owner-recovery/">SQL query owner recovery</a>
+        
+    <a href="../../context/design/sql-stage-cache/">SQL stage cache</a>
+        
+    <a href="../../context/design/sql-result-spool/">SQL result spool</a>
       </div>
     </details>
   </div>
@@ -481,6 +503,8 @@
 <p>The connector depends on <code>org.lance:lance-core</code> (7.0.0), <code>lance-namespace</code> (0.7.5) and Apache Arrow
 (18.3.0). These are pulled in transitively; you only need to add the connector artifact for your
 Flink version.</p>
+<p>The Flink 1.20 sinks use <code>flink-table-runtime</code> to copy buffered records. If you assemble your own
+DataStream runtime classpath, include <code>org.apache.flink:flink-table-runtime</code> at the same version as Flink.</p>
 <p>Lance's Java bindings ship a platform-specific JNI native library
 (<code>liblance_jni.so</code> / <code>liblance_jni.dylib</code>) inside the <code>lance-core</code> jar. Ensure you run on a
 supported platform (linux-x86-64, linux-aarch64, darwin-aarch64).</p>

@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/integrations/ray/write/">
+
 <link rel="icon" href="../../../logo/logo.png">
 <link rel="stylesheet" href="../../../assets/tokens.css">
 <link rel="stylesheet" href="../../../assets/site.css">
@@ -321,6 +322,17 @@
     <a href="../../trino/operations/dql/select/">SELECT</a>
       </div>
     </details>
+        
+    <details class="ld-sidenav__sub">
+      <summary class="ld-sidenav__sub-toggle">
+        <span>Procedures</span>
+        <svg class="ld-sidenav__chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+      </summary>
+      <div class="ld-sidenav__sub-items">
+        
+    <a href="../../trino/operations/procedures/vacuum/">VACUUM</a>
+      </div>
+    </details>
       </div>
     </details>
   </div>
@@ -341,6 +353,10 @@
     <a href="../../context/guide/rollouts/">Rollouts (RolloutDB)</a>
         
     <a href="../../context/guide/storage/">Storage backends</a>
+        
+    <a href="../../context/guide/sql/">SQL queries</a>
+        
+    <a href="../../context/guide/sql-tpch/">TPC-H benchmark</a>
         
     <a href="../../context/guide/development/">Development</a>
       </div>
@@ -375,6 +391,12 @@
     <a href="../../context/design/auto-dream/">Auto-dream</a>
         
     <a href="../../context/design/using-datagen-store/">Using the datagen store</a>
+        
+    <a href="../../context/design/sql-owner-recovery/">SQL query owner recovery</a>
+        
+    <a href="../../context/design/sql-stage-cache/">SQL stage cache</a>
+        
+    <a href="../../context/design/sql-result-spool/">SQL result spool</a>
       </div>
     </details>
   </div>
@@ -466,7 +488,7 @@
 <p><strong>Parameters:</strong></p>
 <ul>
 <li><code>ds</code>: Ray Dataset to write</li>
-<li><code>uri</code>: Path to the destination Lance dataset (either uri OR namespace+table_id required)</li>
+<li><code>uri</code>: Path to the destination Lance dataset (either uri OR namespace+table_id required). With <code>mode="create"</code> or <code>"overwrite"</code> both may be given: the URI is the requested table location and must match the location the namespace reports. <code>mode="append"</code> rejects the combination because the registered table owns its location</li>
 <li><code>namespace</code>: LanceNamespace instance for metadata catalog integration (requires table_id)</li>
 <li><code>table_id</code>: Table identifier as list of strings (requires namespace)</li>
 <li><code>schema</code>: Optional PyArrow schema</li>

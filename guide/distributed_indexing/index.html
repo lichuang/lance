@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/guide/distributed_indexing/">
+
 <link rel="icon" href="../../logo/logo.png">
 <link rel="stylesheet" href="../../assets/tokens.css">
 <link rel="stylesheet" href="../../assets/site.css">
@@ -247,7 +248,11 @@ until they add a merge implementation.</p>
 <p>Distributed vector builds support two model scopes.</p>
 <p><strong>Shared model artifacts</strong>: the caller trains or provides IVF centroids once and
 passes the same artifacts to every worker. For IVF-PQ segments that should be
-physically mergeable, workers should also use the same PQ codebook. This makes
+physically mergeable, workers should also use the same PQ codebook. For IVF-RQ,
+they should use the same rotation model: pass one <code>rabitq_model</code> from
+<code>lance.lance.indices.build_rq_model</code> to every <code>create_index_uncommitted(...)</code>
+call (<code>RQBuildParams.Builder.setModel</code> in Java). Otherwise each IVF-RQ build
+draws its own random rotation, and merging the segments fails. This makes
 partition ids and quantizer state have the same meaning across segments.</p>
 <p><strong>Independent segment models</strong>: each worker trains the IVF/PQ model for its own
 <code>fragment_ids</code>. The resulting segments can be committed together as one logical
@@ -264,6 +269,11 @@ query path, independently trained committed segments can return valid results.
 For L2 and cosine IVF-PQ, each segment computes residuals against its own IVF
 centroid during both build and query, so distances remain estimates of the
 original query-to-vector metric.</p>
+<p>Each physical segment adds its own search work to every query, so many small
+segments are slower to query than one segment over the same rows. In a benchmark
+with 1M 128-dimensional vectors in 10 fragments (IVF-RQ, batched queries), 10
+unmerged segments took 2.2-2.7× as long to search as one index, and merging them
+brought search time back to within 2-11% of one index.</p>
 <p>Physical merge is a separate operation. It rewrites several segment artifacts
 into one artifact with one model metadata scope. Use shared compatible model
 artifacts for segments you plan to merge physically, or keep independently

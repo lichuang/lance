@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/guide/observability/">
+
 <link rel="icon" href="../../logo/logo.png">
 <link rel="stylesheet" href="../../assets/tokens.css">
 <link rel="stylesheet" href="../../assets/site.css">
@@ -223,6 +224,55 @@ HNSW graph/codebook lookups remain outside the existing cache counters. Physical
 bitmap batch <code>output_rows</code> is not a logical candidate count. Search-specific
 comparisons retain their producer-specific meaning; no per-document FTS counters
 are added.</p>
+<h3 id="fts-covering-projection">FTS covering projection<a class="headerlink" href="#fts-covering-projection" title="Permanent link">&para;</a></h3>
+<p>Each <code>FtsCoveringExec</code> in <code>analyze_plan</code> reports one projected field across
+all partitions of that node. An indexed row can use a cached document column or
+a point read. An unindexed winner can require a table Take.</p>
+<table>
+<thead>
+<tr>
+<th>Measurement</th>
+<th>Unit</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>covering_column_fills</code>, <code>covering_column_fill_bytes</code></td>
+<td>columns, encoded bytes</td>
+<td>Successful reads of the selected column's encoded buffers by the cache loader. Cache hits and concurrent waiters contribute zero. The count excludes file metadata.</td>
+</tr>
+<tr>
+<td><code>covering_demand_rows</code>, <code>covering_take_rows</code></td>
+<td>rows</td>
+<td>Rows returned by uncached index point reads and table Takes, respectively. The reader coalesces duplicate document ordinals within each partition and input batch.</td>
+</tr>
+<tr>
+<td><code>covering_session_fill_peak_bytes</code></td>
+<td>bytes</td>
+<td>Largest simultaneous session fill reservation observed when this node acquired a fill. Includes concurrent fills in the same session. A node that acquired none reports zero.</td>
+</tr>
+<tr>
+<td><code>covering_encoded_borrowed_bytes</code>, <code>covering_encoded_borrowed_peak_bytes</code></td>
+<td>bytes</td>
+<td>Current and peak encoded column bytes referenced by active readers. Each reader counts its borrow, including while issued I/O drains after cache eviction.</td>
+</tr>
+<tr>
+<td><code>covering_output_peak_bytes</code></td>
+<td>bytes</td>
+<td>Peak combined DataFusion reservations for this node's point reads, decoded winners and output reordering. The consumer takes ownership of each emitted batch.</td>
+</tr>
+</tbody>
+</table>
+<p>Session clones share the in-flight fill budget. Independent sessions configured
+with the same index cache backend share resident entries and evictions, but each
+session admits fills up to one eighth of the backend capacity. With two such
+sessions, simultaneous fill reservations can reach one quarter of that capacity
+if their DataFusion pools allow it. A fill uses one reservation against both
+limits. Shrinking the cache evicts entries while readers already using those
+buffers retain their references until their reads finish. Multiple readers can
+borrow the same cached buffers. Report borrowed bytes, resident cache weight,
+DataFusion reservations and process RSS separately.</p>
 <h2 id="merge-insert-analysis">Merge-insert analysis<a class="headerlink" href="#merge-insert-analysis" title="Permanent link">&para;</a></h2>
 <p><code>MergeInsertJob::analyze_plan_report</code>, <code>analyze_plan_report_batches</code>, and
 <code>analyze_plan_report_provider</code> return <code>MergeInsertAnalysis</code>. The Python
@@ -716,14 +766,130 @@ cache reports zero capacity and may report rejected writes or bypasses. An entry
 can also be too large for policy admission while aggregate occupancy remains
 low; compare the entry-size histogram with the configured capacity.</p>
 <h2 id="memory-metrics">Memory metrics<a class="headerlink" href="#memory-metrics" title="Permanent link">&para;</a></h2>
-<p>These report the memory of the Lance process. They are off by default: set <code>LANCE_MEMORY_OBSERVE</code> to <code>1</code>, <code>true</code>, <code>on</code> or <code>yes</code> to turn them on. Unset, empty, <code>0</code>, <code>false</code>, <code>off</code> or <code>no</code> keeps them off, and any other value makes the observed operations fail with an invalid-input error and reports no memory metric. Lance reads the variable once, the first time it needs it, so set it before the process starts. The process and cgroup gauges and the peaks come from <code>/proc/self/status</code> and the process's cgroup, so they are available on Linux only; elsewhere, turning observation on logs a warning and reports only <code>lance_memory_component_bytes</code>. Builds without the <code>metrics</code> feature report no memory gauge or histogram. The same switch turns on trace events on the <code>lance::memory</code> target, which need neither a recorder nor the <code>metrics</code> feature; the Memory Events section of the performance guide describes them.</p>
+<p>These report the memory of the Lance process. They are off by default: set <code>LANCE_MEMORY_OBSERVE</code> to <code>1</code>, <code>true</code>, <code>on</code> or <code>yes</code> to turn them on. Unset, empty, <code>0</code>, <code>false</code>, <code>off</code> or <code>no</code> keeps them off, and any other value makes the observed operations, writes among them, fail with an invalid-input error, keeps a MemWAL shard writer with a memtable from opening, and reports no memory metric. Lance reads the variable once, the first time it needs it, so set it before the process starts. The process and cgroup gauges and the peaks come from <code>/proc/self/status</code> and the process's cgroup, so they are available on Linux only; elsewhere, turning observation on logs a warning and reports only <code>lance_memory_component_bytes</code>. Builds without the <code>metrics</code> feature report no memory gauge or histogram. The same switch turns on trace events on the <code>lance::memory</code> target, which need neither a recorder nor the <code>metrics</code> feature; the Memory Events section of the performance guide describes them.</p>
 <p>A process can also switch observation, the memory events included, on or off while it runs, with <code>lance::memory::set_observation</code> in Rust, <code>lance.otel.set_memory_observation</code> in Python or <code>LanceMetrics.setMemoryObservation</code> in Java. This is how a JVM started without the variable turns observation on, since it cannot change its own environment. Until the first call the variable decides; from then on, for the rest of the process, the latest call does, whatever the variable holds, so an invalid value no longer fails anything. An operation checks the switch once, before its first stage: switched off later, it still reports in full, and one that checked while observation was off reports nothing. In the same way, <code>lance_memory_component_bytes</code> counts the I/O schedulers, DataFusion pools and MemWAL writers created while observation is on, so one created before it was switched on is never counted. While observation is off, the gauges are not refreshed and keep their last values. The setting belongs to the process: a child created with <code>fork</code> starts with its parent's setting, while a Python worker started with <code>spawn</code> and any separate process, such as a Spark executor in cluster mode, follow their own environment.</p>
-<p>The gauges are read when the recorder collects. The Python and Java OpenTelemetry bridges refresh them before every snapshot. A Rust application using another recorder can use <code>lance::memory::histogram_bounds()</code> while configuring it, call <code>lance::memory::describe_metrics()</code> after installing it, and call <code>lance::memory::refresh_metrics()</code> from its collection loop. A process or cgroup gauge whose source is unavailable, such as the limit of a cgroup that has none, is not reported, and keeps its last value if its source disappears later.</p>
-<p>The peak histograms cover index builds started through <code>create_index</code> (or <code>CreateIndexBuilder</code>) and the inverted index branch of <code>merge_index_metadata</code>. While a build runs, a background thread samples the resident set size (RSS) every 100 ms, and every stage of the build, as well as the build as a whole, reports the largest value seen. The readings taken when a stage starts and ends count for every stage open at the time, so a build's peak is never below the peaks of its stages. A spike between two readings is only caught when it raises the peak RSS the kernel keeps for the process (<code>VmHWM</code>), so the values are lower bounds. Index builds that run as part of <code>optimize_indices</code> or of a MemWAL flush are not reported yet.</p>
-<p>An operation peak is recorded only when the build completes successfully, which for a build that <code>create_index</code> commits is after its commit, so its peak covers the commit. A build that fails or is cancelled before that records no operation peak, and a stage that never completes records no stage peak. Stages that completed earlier in the same build keep their samples.</p>
+<p>The gauges are read when the recorder collects. The Python and Java OpenTelemetry bridges refresh them before every snapshot and supply the provider for glibc's allocator statistics. A Rust application using another recorder can use <code>lance::memory::histogram_bounds()</code> while configuring it, call <code>lance::memory::describe_metrics()</code> after installing it, and call <code>lance::memory::refresh_metrics()</code> from its collection loop. To include allocator statistics when the application uses glibc, call <code>lance::memory::refresh_metrics_with_heap(lance::memory::read_glibc_heap)</code> instead; an application with another allocator can pass its own provider. A process, cgroup or heap gauge whose source is unavailable, such as the limit of a cgroup that has none, is not reported, and keeps its last value if its source disappears later.</p>
+<p>Cgroup file paths are cached while <code>/proc/self/cgroup</code> stays unchanged; usage and limits are read each time. Moving the process to another cgroup discovers the paths again, and a failed discovery is retried. Changing the cgroup mounts or mount namespace without changing that membership does not refresh the cached paths.</p>
+<p>The peak histograms cover index builds started through <code>create_index</code> (or <code>CreateIndexBuilder</code>), the inverted index branch of <code>merge_index_metadata</code>, and the maintenance operations and writes below. While an operation runs, a background thread samples the resident set size (RSS) every 100 ms, and every stage of the operation, as well as the operation as a whole, reports the largest value seen. The readings taken when a stage starts and ends count for every stage open at the time, so an operation's peak is never below the peaks of its stages. A spike between two readings is only caught when it raises the peak RSS the kernel keeps for the process (<code>VmHWM</code>), so the values are lower bounds.</p>
 <p>Peaks describe the whole process, so work running at the same time, including other index builds, counts towards them. For scalar indices the <code>load_data</code> stage only prepares the scan, and the stages after it read, sort, train and write: for example <code>sort_values</code> and <code>write_btree_index</code> for a BTree index, or <code>train_zones</code> and <code>write_zonemap_index</code> for a zone map. A sort stage such as <code>sort_values</code> ends when the sort yields its first rows, so it covers reading and sorting the input, while merging the sorted runs as they are read out counts towards the stage after it. <code>operation</code> is <code>create_index</code> or <code>merge_index_metadata</code>, and <code>index_type</code> is the lowercase type name (<code>btree</code>, <code>inverted</code>, <code>ivf_pq</code>, ...). The <code>index_type</code> and <code>stage</code> labels each keep at most 64 distinct values per process; later values are reported as <code>other</code>.</p>
-<p>The process gauges are best-effort readings of the live process. They cannot be exported after the process exits or is killed, so they do not provide a postmortem for a hard out-of-memory kill. The memory events are emitted as each build starts and completes, so a build that was killed shows as a start without a completion.</p>
-<p><code>lance_memory_component_bytes</code> reports how many bytes three parts of Lance hold right now, from their own accounting, on every platform. <code>io_scheduler</code> is what the I/O schedulers admitted for reading and their callers have not received yet, reads still in flight included. Each scheduler bounds its share by its own I/O buffer size, which is the <code>io_buffer_size</code> of the scan for a scan and 32 MiB per I/O thread for most other reads, such as takes and index loads. Reads admitted by priority can go past that bound, and reads that bypass backpressure, as well as schedulers without an I/O buffer size, are not counted. <code>datafusion_pool</code> is the reservations in the DataFusion memory pools that Lance builds from its execution options, with or without spilling, as scans and index builds use. Plans that run in a default DataFusion session are not counted yet: the joins of <code>merge_insert</code>, MemWAL scans and point lookups, <code>Dataset::sql</code>, sessions from the DataFusion namespace <code>SessionBuilder</code>, and sessions an application builds itself. <code>mem_wal</code> is what the MemWAL shard writers hold, as <code>ShardWriter::memory().retained_bytes()</code> reports it: the memtables not flushed yet or kept for <code>frozen_memtable_grace</code>, with their indexes, or the pending batches of a WAL-only writer. A writer registers with the gauge after <code>ShardWriter::open</code> replays the WAL, so the memory that replay uses is not sampled, while the memtables it rebuilds stay resident and count as soon as <code>open</code> returns. The value is read when the recorder collects, so an instance created and dropped between two collections is not seen. A component is not reported until Lance first creates one in the process, and reads 0 while none is alive. The sum of the three is what these parts account for, not a breakdown of the RSS: each part estimates its own buffers, and the I/O schedulers count reads before their bytes arrive. The session caches report their size separately, as <code>lance_cache_size_bytes</code> (see Cache metrics).</p>
+<p>The maintenance operations report the stages below. An index build that runs inside one of them, such as the retraining of a vector index in <code>optimize_indices</code> or a BTREE built by a MemWAL flush, reports its stages as stages of that operation rather than as a build of its own. The distributed pieces of compaction (<code>CompactionTask::execute</code> and <code>commit_compaction</code>) and of <code>optimize_indices</code> (<code>plan_optimize_indices</code>, <code>OptimizeIndexTask::execute</code> and <code>OptimizeIndexMerge::execute</code>) are operations of their own under the same name, each with the stages it runs. Compaction planning (<code>plan_compaction</code> and the methods of a <code>CompactionPlanner</code>) and <code>commit_optimize_indices</code> are not observed: the first only decides which fragments to rewrite, and the second only commits segments built elsewhere, while <code>commit_compaction</code> also remaps the indices. A MemWAL flush is one operation per attempt, so a flush that is retried, or that a writer runs while replaying its WAL on open, reports one operation each time. The cleanup of old versions that runs with a commit when automatic cleanup is configured falls in the <code>commit</code> stages of compaction and <code>optimize_indices</code>, and in the <code>reserve_fragments</code> stage of compaction.</p>
+<p>Writes report their stages too. <code>write</code> covers <code>InsertBuilder</code> and the APIs built on it, such as <code>Dataset::write</code> and <code>Dataset::append</code>, and the fragments that <code>FragmentCreateBuilder</code> and <code>FileFragment::create</code> write; a write that commits nothing, such as <code>execute_uncommitted</code>, has no <code>commit</code> stage. <code>merge_insert</code>, <code>update</code> and <code>delete</code> are one operation over all their attempts: each attempt runs an <code>execute</code> and a <code>commit</code> stage, so an operation that retries after a conflicting commit reports its stages once per attempt, and the commit that conflicted never completes its stage. Their forms that commit nothing run one <code>execute</code> stage. Commits made with <code>CommitBuilder</code> alone are not observed, and neither are the write of a MemWAL generation, which its flush reports in its <code>write_fragments</code> stage, the writes of one data file in parts (<code>Dataset::write_data_file_part</code> and <code>Dataset::concat_data_file_parts</code>), the deletions in one fragment (<code>FileFragment::delete</code>), and the merge that the <code>analyze_plan</code> methods of <code>MergeInsertJob</code> run to report its plan.</p>
+<table>
+<thead>
+<tr>
+<th>Operation</th>
+<th>Stage</th>
+<th>Covers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>compaction</code></td>
+<td><code>rewrite_files</code></td>
+<td>Running a fragment rewrite, or all the tasks of a local plan that includes a fragment rewrite</td>
+</tr>
+<tr>
+<td><code>compaction</code></td>
+<td><code>repack_files</code></td>
+<td>Repacking columns in a standalone task or across all tasks of a repack-only local plan</td>
+</tr>
+<tr>
+<td><code>compaction</code></td>
+<td><code>reserve_fragments</code></td>
+<td>Reserving ids for the new fragments in a commit of its own, which most compactions make before they remap the indices or commit the rewrite</td>
+</tr>
+<tr>
+<td><code>compaction</code></td>
+<td><code>remap_indices</code></td>
+<td>Mapping old row addresses to new ones and rewriting the indices over them, when indices are remapped right away</td>
+</tr>
+<tr>
+<td><code>compaction</code></td>
+<td><code>commit</code></td>
+<td>Publishing a fragment rewrite or a column repack. A mixed plan reports a separate commit stage for each publication</td>
+</tr>
+<tr>
+<td><code>optimize_indices</code></td>
+<td><code>plan</code></td>
+<td>Finding the segments to build and merge. This can train a vector model, for a split rebuild or for a <code>consolidate_selected</code> whose segments do not share one, and can build the tokenizers of full-text segments to check them</td>
+</tr>
+<tr>
+<td><code>optimize_indices</code></td>
+<td><code>build_segments</code></td>
+<td>Building the new segments, or re-encoding the rows a consolidation selects. Unless <code>max_rows_per_task</code> or <code>max_rows_per_segment</code> splits an index into several tasks, its merging and retraining happen here too</td>
+</tr>
+<tr>
+<td><code>optimize_indices</code></td>
+<td><code>merge_segments</code></td>
+<td>Merging the segments that several tasks of one index built, or that a consolidation joins without re-encoding them because they share a model; otherwise little work when the index ran as one task</td>
+</tr>
+<tr>
+<td><code>optimize_indices</code></td>
+<td><code>commit</code></td>
+<td>Committing the new segments</td>
+</tr>
+<tr>
+<td><code>mem_wal_flush</code></td>
+<td><code>write_fragments</code></td>
+<td>Writing the memtable as a new generation</td>
+</tr>
+<tr>
+<td><code>mem_wal_flush</code></td>
+<td><code>build_indices</code></td>
+<td>Building the maintained indices and the primary-key sidecar of the generation</td>
+</tr>
+<tr>
+<td><code>mem_wal_flush</code></td>
+<td><code>finalize</code></td>
+<td>Writing the generation's manifest with its deletions, and its bloom filter</td>
+</tr>
+<tr>
+<td><code>mem_wal_flush</code></td>
+<td><code>warm</code></td>
+<td>Warming the generation into the caches, when a warmer is set. A failed warm leaves the stage without a completion, and the flush goes on to commit</td>
+</tr>
+<tr>
+<td><code>mem_wal_flush</code></td>
+<td><code>commit</code></td>
+<td>Publishing the generation in the shard manifest</td>
+</tr>
+<tr>
+<td><code>write</code></td>
+<td><code>write_fragments</code></td>
+<td>Reading the data to write and writing it as the data files of new fragments</td>
+</tr>
+<tr>
+<td><code>write</code></td>
+<td><code>commit</code></td>
+<td>Committing the new fragments, and the cleanup of old versions when automatic cleanup is configured</td>
+</tr>
+<tr>
+<td><code>merge_insert</code></td>
+<td><code>execute</code></td>
+<td>The work of one attempt before its commit: reading the source, joining it with the table and writing the inserted and rewritten rows</td>
+</tr>
+<tr>
+<td><code>update</code></td>
+<td><code>execute</code></td>
+<td>The work of one attempt before its commit: finding the rows and writing them anew</td>
+</tr>
+<tr>
+<td><code>delete</code></td>
+<td><code>execute</code></td>
+<td>The work of one attempt before its commit: finding the rows and writing the deletion files</td>
+</tr>
+<tr>
+<td><code>merge_insert</code>, <code>update</code>, <code>delete</code></td>
+<td><code>commit</code></td>
+<td>Committing one attempt, which a concurrent commit can make conflict, and the cleanup of old versions when automatic cleanup is configured</td>
+</tr>
+</tbody>
+</table>
+<p>An operation peak is recorded only when the operation completes successfully, which for an operation that commits is after its commit, so its peak covers the commit. An operation that fails or is cancelled before that records no operation peak, and a stage that never completes records no stage peak. Stages that completed earlier in the same operation keep their samples.</p>
+<p>Peaks describe the whole process, so work running at the same time, including other operations, counts towards them. For most scalar indices the <code>load_data</code> stage only prepares the scan: reading, sorting and training happen after it and show up in the operation peak. <code>operation</code> is <code>create_index</code>, <code>merge_index_metadata</code>, <code>compaction</code>, <code>optimize_indices</code>, <code>mem_wal_flush</code>, <code>write</code>, <code>merge_insert</code>, <code>update</code> or <code>delete</code>. <code>index_type</code> is the lowercase type name (<code>btree</code>, <code>inverted</code>, <code>ivf_pq</code>, ...) of the index a build creates; the maintenance operations and the writes build no single index and carry no <code>index_type</code> label. The <code>index_type</code> and <code>stage</code> labels each keep at most 64 distinct values per process; later values are reported as <code>other</code>.</p>
+<p>The process gauges are best-effort readings of the live process. They cannot be exported after the process exits or is killed, so they do not provide a postmortem for a hard out-of-memory kill. The memory events are emitted as each operation starts and completes, so an operation that was killed shows as a start without a completion.</p>
+<p><code>lance_memory_component_bytes</code> reports how many bytes three parts of Lance hold right now, from their own accounting, on every platform. <code>io_scheduler</code> is what the I/O schedulers admitted for reading and their callers have not received yet, reads still in flight included. Each scheduler bounds its share by its own I/O buffer size, which is the <code>io_buffer_size</code> of the scan for a scan and the process default read-ahead budget for most other reads, such as index loads. Reads admitted by priority can go past that bound, and reads that bypass backpressure, as well as schedulers without an I/O buffer size, are not counted. <code>datafusion_pool</code> is the reservations in the DataFusion memory pools that Lance builds from its execution options, with or without spilling, as scans and index builds use. Plans that run in a default DataFusion session are not counted yet: the joins of <code>merge_insert</code>, MemWAL scans and point lookups, <code>Dataset::sql</code>, sessions from the DataFusion namespace <code>SessionBuilder</code>, and sessions an application builds itself. <code>mem_wal</code> is what the MemWAL shard writers hold, as <code>ShardWriter::memory().retained_bytes()</code> reports it: the memtables not flushed yet or kept for <code>frozen_memtable_grace</code>, with their indexes, or the pending batches of a WAL-only writer. A writer registers with the gauge after <code>ShardWriter::open</code> replays the WAL, so the memory that replay uses is not counted in <code>mem_wal</code>, while the memtables it rebuilds stay resident and count as soon as <code>open</code> returns. The value is read when the recorder collects, so an instance created and dropped between two collections is not seen. A component is not reported until Lance first creates one in the process, and reads 0 while none is alive. The sum of the three is what these parts account for, not a breakdown of the RSS: each part estimates its own buffers, and the I/O schedulers count reads before their bytes arrive. The session caches report their size separately, as <code>lance_cache_size_bytes</code> (see Cache metrics).</p>
+<p>The heap gauges report only allocations managed by glibc. If another allocator such as jemalloc handles the process's allocations, both gauges can read zero even as RSS grows. <code>lance_memory_heap_in_use_bytes</code> is the memory glibc reports as in use: <code>uordblks + hblkhd</code> from <code>mallinfo2</code>, so it includes large mmap-backed allocations as well as arena allocations. <code>lance_memory_heap_free_bytes</code> is <code>fordblks</code>: memory glibc reports as free but retains in its arenas. Freed blocks in glibc's per-thread cache (tcache) can remain counted as in use, so the free gauge does not cover all allocator retention. Python and Java resolve <code>mallinfo2</code> when a snapshot is collected, without linking it at build time; there are no heap readings outside GNU/Linux or on glibc before 2.33. Collecting these statistics can take the arena locks, so they are not part of the 100 ms RSS sampler. A large in-use value compared with Lance's component and cache accounting points to memory those accounting domains do not cover, while a large free value points to allocator retention. These readings are not an exact decomposition of RSS: arena-free pages need not all be resident, RSS also includes non-heap mappings, and the other gauges are estimates collected through separate accounting. Do not subtract them as if they were one atomic snapshot.</p>
 <table>
 <thead>
 <tr>
@@ -761,20 +927,32 @@ low; compare the entry-size histogram with the configured capacity.</p>
 <tr>
 <td><code>lance_memory_stage_peak_bytes</code></td>
 <td>histogram</td>
-<td><code>operation</code>, <code>index_type</code>, <code>stage</code></td>
-<td>Peak RSS during each stage of an index build, in bytes.</td>
+<td><code>operation</code>, <code>stage</code>, and <code>index_type</code> for index builds</td>
+<td>Peak RSS during each stage of an observed operation, in bytes.</td>
 </tr>
 <tr>
 <td><code>lance_memory_operation_peak_bytes</code></td>
 <td>histogram</td>
-<td><code>operation</code>, <code>index_type</code></td>
-<td>Peak RSS during each index build, in bytes.</td>
+<td><code>operation</code>, and <code>index_type</code> for index builds</td>
+<td>Peak RSS during each observed operation, in bytes.</td>
 </tr>
 <tr>
 <td><code>lance_memory_component_bytes</code></td>
 <td>gauge</td>
 <td><code>component</code></td>
 <td>Bytes that a part of Lance holds right now: <code>io_scheduler</code>, <code>datafusion_pool</code> or <code>mem_wal</code>.</td>
+</tr>
+<tr>
+<td><code>lance_memory_heap_in_use_bytes</code></td>
+<td>gauge</td>
+<td>none</td>
+<td>Bytes the allocator reports as in use. For glibc this includes arena and mmap-backed allocations, and can include freed blocks in tcache.</td>
+</tr>
+<tr>
+<td><code>lance_memory_heap_free_bytes</code></td>
+<td>gauge</td>
+<td>none</td>
+<td>Bytes the allocator reports as free and retains. For glibc this excludes freed blocks in tcache.</td>
 </tr>
 </tbody>
 </table>
@@ -833,23 +1011,52 @@ from code:</p>
 </span><span id="__span-6-2"><a id="__codelineno-6-2" name="__codelineno-6-2" href="#__codelineno-6-2"></a>
 </span><span id="__span-6-3"><a id="__codelineno-6-3" name="__codelineno-6-3" href="#__codelineno-6-3"></a><span class="n">set_memory_observation</span><span class="p">(</span><span class="kc">True</span><span class="p">)</span>
 </span></code></pre></div>
+<p>Index progress callbacks can also inspect memory without installing
+OpenTelemetry or a metrics recorder. With memory observation enabled on Linux,
+callbacks for index training and merging receive a <code>lance.progress.MemorySnapshot</code>
+in the <code>memory</code> field of each <code>start</code>, <code>progress</code>, and <code>complete</code> event:</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="kn">from</span><span class="w"> </span><span class="nn">lance.otel</span><span class="w"> </span><span class="kn">import</span> <span class="n">set_memory_observation</span>
+</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>
+</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="n">set_memory_observation</span><span class="p">(</span><span class="kc">True</span><span class="p">)</span>
+</span><span id="__span-7-4"><a id="__codelineno-7-4" name="__codelineno-7-4" href="#__codelineno-7-4"></a>
+</span><span id="__span-7-5"><a id="__codelineno-7-5" name="__codelineno-7-5" href="#__codelineno-7-5"></a><span class="k">def</span><span class="w"> </span><span class="nf">report_progress</span><span class="p">(</span><span class="n">event</span><span class="p">):</span>
+</span><span id="__span-7-6"><a id="__codelineno-7-6" name="__codelineno-7-6" href="#__codelineno-7-6"></a>    <span class="n">memory</span> <span class="o">=</span> <span class="n">event</span><span class="o">.</span><span class="n">memory</span>
+</span><span id="__span-7-7"><a id="__codelineno-7-7" name="__codelineno-7-7" href="#__codelineno-7-7"></a>    <span class="k">if</span> <span class="n">event</span><span class="o">.</span><span class="n">event</span> <span class="o">==</span> <span class="s2">"progress"</span> <span class="ow">and</span> <span class="n">memory</span> <span class="ow">is</span> <span class="ow">not</span> <span class="kc">None</span><span class="p">:</span>
+</span><span id="__span-7-8"><a id="__codelineno-7-8" name="__codelineno-7-8" href="#__codelineno-7-8"></a>        <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">stage</span><span class="si">}</span><span class="s2">: </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">completed</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">event</span><span class="o">.</span><span class="n">unit</span><span class="si">}</span><span class="s2">, RSS=</span><span class="si">{</span><span class="n">memory</span><span class="o">.</span><span class="n">rss_bytes</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+</span><span id="__span-7-9"><a id="__codelineno-7-9" name="__codelineno-7-9" href="#__codelineno-7-9"></a>
+</span><span id="__span-7-10"><a id="__codelineno-7-10" name="__codelineno-7-10" href="#__codelineno-7-10"></a><span class="n">dataset</span><span class="o">.</span><span class="n">create_scalar_index</span><span class="p">(</span><span class="s2">"text"</span><span class="p">,</span> <span class="s2">"INVERTED"</span><span class="p">,</span> <span class="n">progress_callback</span><span class="o">=</span><span class="n">report_progress</span><span class="p">)</span>
+</span></code></pre></div>
+<p><code>start</code> and <code>complete</code> take fresh readings at the stage boundary. Intermediate
+<code>progress</code> events use a process-wide cache, refreshed on demand at most once
+every 100 ms. Each snapshot describes the whole process and its cgroup:
+<code>rss_bytes</code>, <code>cgroup_bytes</code>, and <code>cgroup_limit_bytes</code>. An unavailable reading is
+<code>None</code>. The snapshot excludes heap estimates and component accounting. With
+observation disabled, or on other platforms, <code>memory</code> is <code>None</code>. Creating an
+index definition without training also leaves <code>memory</code> set to <code>None</code>.</p>
+<p>Only a <code>complete</code> event includes <code>memory.peak_bytes</code>, the stage's peak process
+RSS. Peaks are lower bounds: sampling can miss a spike unless it increases the
+kernel's all-time process RSS peak. Other work in the process also contributes
+to these readings. A stage completing does not mean that the index has been
+committed; a later failure can still prevent the operation from committing.
+The observation switch is checked once when the operation starts, so changing
+it in a callback affects subsequent operations.</p>
 <h3 id="java">Java<a class="headerlink" href="#java" title="Permanent link">&para;</a></h3>
 <p>The Java SDK includes an OpenTelemetry bridge in <code>org.lance.otel</code>. Register it
 before opening datasets or performing Lance IO so the process-global Rust
 recorder sees every emitted metric:</p>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-7-1"><a id="__codelineno-7-1" name="__codelineno-7-1" href="#__codelineno-7-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">org.lance.otel.LanceMetrics</span><span class="p">;</span>
-</span><span id="__span-7-2"><a id="__codelineno-7-2" name="__codelineno-7-2" href="#__codelineno-7-2"></a>
-</span><span id="__span-7-3"><a id="__codelineno-7-3" name="__codelineno-7-3" href="#__codelineno-7-3"></a><span class="n">LanceMetrics</span><span class="p">.</span><span class="na">instrument</span><span class="p">();</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">org.lance.otel.LanceMetrics</span><span class="p">;</span>
+</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a>
+</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="n">LanceMetrics</span><span class="p">.</span><span class="na">instrument</span><span class="p">();</span>
 </span></code></pre></div>
 <p>The OpenTelemetry API is a dependency of the Java SDK. The application must
 still configure an OpenTelemetry SDK, metric reader, and exporter for collection
 and delivery.</p>
 <p>The no-argument method uses OpenTelemetry's global <code>MeterProvider</code>. To register
 with an explicitly configured provider, pass it directly:</p>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-8-1"><a id="__codelineno-8-1" name="__codelineno-8-1" href="#__codelineno-8-1"></a><span class="n">SdkMeterProvider</span><span class="w"> </span><span class="n">provider</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">SdkMeterProvider</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
-</span><span id="__span-8-2"><a id="__codelineno-8-2" name="__codelineno-8-2" href="#__codelineno-8-2"></a><span class="w">    </span><span class="p">.</span><span class="na">registerMetricReader</span><span class="p">(</span><span class="n">metricReader</span><span class="p">)</span>
-</span><span id="__span-8-3"><a id="__codelineno-8-3" name="__codelineno-8-3" href="#__codelineno-8-3"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
-</span><span id="__span-8-4"><a id="__codelineno-8-4" name="__codelineno-8-4" href="#__codelineno-8-4"></a><span class="n">LanceMetrics</span><span class="p">.</span><span class="na">instrument</span><span class="p">(</span><span class="n">provider</span><span class="p">);</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="n">SdkMeterProvider</span><span class="w"> </span><span class="n">provider</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">SdkMeterProvider</span><span class="p">.</span><span class="na">builder</span><span class="p">()</span>
+</span><span id="__span-9-2"><a id="__codelineno-9-2" name="__codelineno-9-2" href="#__codelineno-9-2"></a><span class="w">    </span><span class="p">.</span><span class="na">registerMetricReader</span><span class="p">(</span><span class="n">metricReader</span><span class="p">)</span>
+</span><span id="__span-9-3"><a id="__codelineno-9-3" name="__codelineno-9-3" href="#__codelineno-9-3"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+</span><span id="__span-9-4"><a id="__codelineno-9-4" name="__codelineno-9-4" href="#__codelineno-9-4"></a><span class="n">LanceMetrics</span><span class="p">.</span><span class="na">instrument</span><span class="p">(</span><span class="n">provider</span><span class="p">);</span>
 </span></code></pre></div>
 <p>Repeated calls with the same provider are idempotent. Passing a different
 provider unregisters the existing callback before registering the new one. Call
@@ -858,7 +1065,7 @@ metric state.</p>
 <p>Memory metrics stay empty until memory observation is switched on. A running
 JVM cannot change its own environment, so unless it was started with
 <code>LANCE_MEMORY_OBSERVE=1</code>, switch observation on from code:</p>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-9-1"><a id="__codelineno-9-1" name="__codelineno-9-1" href="#__codelineno-9-1"></a><span class="n">LanceMetrics</span><span class="p">.</span><span class="na">setMemoryObservation</span><span class="p">(</span><span class="kc">true</span><span class="p">);</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-10-1"><a id="__codelineno-10-1" name="__codelineno-10-1" href="#__codelineno-10-1"></a><span class="n">LanceMetrics</span><span class="p">.</span><span class="na">setMemoryObservation</span><span class="p">(</span><span class="kc">true</span><span class="p">);</span>
 </span></code></pre></div>
 <p>Once instrumented, the metrics flow through whatever OpenTelemetry pipeline you have
 configured (OTLP, Prometheus, console, …). Because OpenTelemetry has no
@@ -887,6 +1094,7 @@ the total count.</p>
     <aside class="ld-toc" aria-label="On this page">
       <div class="ld-toc__label">On this page</div>
       <a class="ld-toc__h2" href="#execution-diagnostics">Execution diagnostics</a>
+      <a class="ld-toc__h3" href="#fts-covering-projection">FTS covering projection</a>
       <a class="ld-toc__h2" href="#merge-insert-analysis">Merge-insert analysis</a>
       <a class="ld-toc__h2" href="#scratch-spills">Scratch spills</a>
       <a class="ld-toc__h2" href="#object-store-metrics">Object store metrics</a>

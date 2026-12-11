@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/format/index/scalar/json/">
+
 <link rel="icon" href="../../../../logo/logo.png">
 <link rel="stylesheet" href="../../../../assets/tokens.css">
 <link rel="stylesheet" href="../../../../assets/site.css">
@@ -654,53 +655,17 @@ example <a href="../btree/">BTree</a> or <a href="../bitmap/">Bitmap</a>.</p>
 <code>type_url</code> of <code>target_details</code>, then navigate the target index exactly as a
 standalone index of that type, using <code>target_details</code> as its details and
 <code>target_index_version</code> as its version.</p>
-<h2 id="accelerated-queries">Accelerated Queries<a class="headerlink" href="#accelerated-queries" title="Permanent link">&para;</a></h2>
-<p>Only the typed accessor functions are routed to a JSON index, and only when
-their path argument is a literal equal to the indexed <code>path</code>:</p>
-<table>
-<thead>
-<tr>
-<th>Function</th>
-<th>Value type evaluated as</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>json_get_bool</code></td>
-<td><code>BOOLEAN</code></td>
-</tr>
-<tr>
-<td><code>json_get_int</code></td>
-<td><code>INT64</code></td>
-</tr>
-<tr>
-<td><code>json_get_float</code></td>
-<td><code>FLOAT64</code></td>
-</tr>
-<tr>
-<td><code>json_get_string</code></td>
-<td><code>UTF8</code></td>
-</tr>
-</tbody>
-</table>
-<p>Once a predicate is routed, the query types the index can accelerate, and
-whether the answer is exact, are those of the target index.</p>
-<p><code>json_extract</code> is deliberately not routed. It evaluates to serialized JSON text
-while the target index holds decoded native values, so an indexed
-<code>json_extract</code> predicate would answer a different question than an unindexed
-one; quoting is also not order-preserving, so even a <code>UTF8</code> target cannot serve
-its ranges.</p>
-<p>For example, given the documents <code>{"val": "ab"}</code> and <code>{"val": "ab!"}</code>, a JSON
-index on <code>val</code> stores the <code>UTF8</code> keys <code>ab</code> and <code>ab!</code>, while
-<code>json_extract(doc, 'val')</code> evaluates to the text <code>"ab"</code> and <code>"ab!"</code>, quotes
-included:</p>
-<ul>
-<li><code>json_extract(doc, 'val') = '"ab"'</code> matches the first document, but the target
-  index holds no key <code>"ab"</code>, so an indexed lookup would match nothing.</li>
-<li><code>json_extract(doc, 'val') &gt; '"ab"'</code> does not match the second document, because
-  <code>!</code> sorts before <code>"</code>. In the target index <code>ab!</code> sorts after <code>ab</code>, so an indexed
-  range would match it.</li>
-</ul>
+<h2 id="query-semantics">Query semantics<a class="headerlink" href="#query-semantics" title="Permanent link">&para;</a></h2>
+<p>A target lookup compares native Arrow values extracted at the indexed path.
+A reader using the index for a predicate on serialized JSON text must account
+for JSON quoting, escaping, and numeric formatting. Native key order can differ
+from serialized text order. A null key can represent either a missing path or
+an explicit JSON null, which serializes as the text <code>null</code>.</p>
+<p>Older UTF8 targets can also contain the serialized text of a non-string value.
+A row-level check of the original predicate distinguishes these keys from strings
+with the same contents.</p>
+<p>See <a href="../../../../guide/json/#json-indexing">JSON indexing</a> for the predicates
+supported by the query engine.</p>
       </article>
 
       <div class="ld-pagenav">
@@ -720,7 +685,7 @@ included:</p>
       <a class="ld-toc__h2" href="#target-version">Target Version</a>
       <a class="ld-toc__h2" href="#index-details">Index Details</a>
       <a class="ld-toc__h2" href="#storage-layout">Storage Layout</a>
-      <a class="ld-toc__h2" href="#accelerated-queries">Accelerated Queries</a>
+      <a class="ld-toc__h2" href="#query-semantics">Query semantics</a>
     </aside>
   </main>
 

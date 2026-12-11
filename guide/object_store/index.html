@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/guide/object_store/">
+
 <link rel="icon" href="../../logo/logo.png">
 <link rel="stylesheet" href="../../assets/tokens.css">
 <link rel="stylesheet" href="../../assets/site.css">
@@ -251,6 +252,43 @@ storage option:</p>
 </tr>
 </tbody>
 </table>
+<p>The native S3, Azure and GCS clients also accept these retry backoff settings.
+Each storage option takes precedence over its environment variable and then the default.
+These settings do not configure OpenDAL's retry layer.</p>
+<table>
+<thead>
+<tr>
+<th>Storage option</th>
+<th>Environment variable</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>client_backoff_init_ms</code></td>
+<td><code>LANCE_CLIENT_BACKOFF_INIT_MS</code></td>
+<td><code>100</code></td>
+<td>Initial retry delay in milliseconds. Must be positive and no greater than the maximum.</td>
+</tr>
+<tr>
+<td><code>client_backoff_max_ms</code></td>
+<td><code>LANCE_CLIENT_BACKOFF_MAX_MS</code></td>
+<td><code>15000</code></td>
+<td>Maximum retry delay in milliseconds.</td>
+</tr>
+<tr>
+<td><code>client_backoff_base</code></td>
+<td><code>LANCE_CLIENT_BACKOFF_BASE</code></td>
+<td><code>2.0</code></td>
+<td>Decorrelated jitter multiplier. Must be finite and greater than 1; multiplying the maximum delay in seconds by this value must remain finite.</td>
+</tr>
+</tbody>
+</table>
+<p>The first retry waits for the initial delay. Subsequent delays are sampled between
+the initial delay and the previous delay multiplied by the base, then capped at
+the maximum. These client settings are independent of
+<a href="../performance/#cloud-store-throttling">AIMD retry backoff</a>.</p>
 <p>Streaming downloads resume from the first undelivered byte using the original
 ETag or object version, including when copying a whole object or a byte range.
 Body errors propagate if no identifier can be used with a conditional request
@@ -268,6 +306,20 @@ forwarded to Lance as the <code>scheduler_error_mode</code> storage option.</p>
 <code>storage</code> prefix:</p>
 <div class="language-bash highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>spark-sql<span class="w"> </span>--conf<span class="w"> </span><span class="s2">"spark.sql.catalog.lance.storage.scheduler_error_mode=fail_fast"</span>
 </span></code></pre></div>
+<h3 id="local-tag-coordination">Local tag coordination<a class="headerlink" href="#local-tag-coordination" title="Permanent link">&para;</a></h3>
+<p>Local tag writers that use an external lock can set <code>local_tag_external_coordination</code> to <code>"true"</code> to bypass Lance's tag lock. All writers of the same tag must participate in that coordination. See <a href="../tags_and_branches/">Tags and branches</a>.</p>
+<h3 id="concurrent-local-dataset-creation">Concurrent local dataset creation<a class="headerlink" href="#concurrent-local-dataset-creation" title="Permanent link">&para;</a></h3>
+<p>On a supported native filesystem, Lance coordinates the first manifest of a
+new dataset across both manifest naming schemes. The first writer to publish
+wins. If two callers submit the same staged transaction, the second caller can
+recover the committed version by reading it back.</p>
+<p>Deep clones on these filesystems also hold the publication lock while copying
+data and managed blobs whose destination names are reused. A competing writer
+can proceed after the clone publishes or releases the lock.</p>
+<p>This guarantee requires each writer to use the native initial-commit protocol
+through a supported local mount. Older writers, custom commit handlers, and
+remote or unverified mounts may use per-manifest-path publication. For those
+configurations, coordinate initial creation outside Lance.</p>
 <h3 id="local-filesystem-durability">Local filesystem durability<a class="headerlink" href="#local-filesystem-durability" title="Permanent link">&para;</a></h3>
 <p>Set <code>local_fsync</code> to <code>"true"</code> for local datasets when writes must be durable
 before they return:</p>
@@ -467,6 +519,10 @@ over the environment variable.</p>
 <td>The endpoint to use for S3-compatible stores.</td>
 </tr>
 <tr>
+<td><code>aws_conditional_put</code> / <code>conditional_put</code></td>
+<td>Set to <code>etag</code> (default) to require <code>If-Match</code> for tag retargets and metadata replacements, or <code>disabled</code> for unconditional updates. The native S3 client also applies this setting to conditional creates.</td>
+</tr>
+<tr>
 <td><code>aws_virtual_hosted_style_request</code> / <code>virtual_hosted_style_request</code></td>
 <td>Whether to use virtual hosted-style requests, where bucket name is part of the endpoint. Meant to be used with <code>aws_endpoint</code>. Default, <code>False</code>.</td>
 </tr>
@@ -488,6 +544,10 @@ over the environment variable.</p>
 </tr>
 </tbody>
 </table>
+<p>With conditional PUT enabled, the native S3 client sends <code>If-None-Match: *</code>
+when writing an ordinary V2 dataset data file under a generated name in a
+single PUT. On a store that honors this precondition, the request fails if
+the destination already exists.</p>
 <p>For ordinary <code>s3://</code> buckets, Lance still discovers the bucket region when neither
 <code>aws_region</code> / <code>region</code> nor a custom endpoint is set. The profile's region is used
 only when a custom endpoint is configured.</p>
@@ -692,17 +752,86 @@ you can set the environment variable <code>HTTP1_ONLY</code> to <code>false</cod
 </tbody>
 </table>
 <h2 id="azure-blob-storage-configuration">Azure Blob Storage Configuration<a class="headerlink" href="#azure-blob-storage-configuration" title="Permanent link">&para;</a></h2>
+<h3 id="dataset-uris">Dataset URIs<a class="headerlink" href="#dataset-uris" title="Permanent link">&para;</a></h3>
+<p>Lance uses the same Azure URI resolver in Rust, Python, and Java builds with Azure
+support. The table and examples below use the default Azure backend.</p>
+<table>
+<thead>
+<tr>
+<th>Service</th>
+<th>Dataset URI</th>
+<th>Account configuration</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Azure Blob Storage</td>
+<td><code>az://&lt;container&gt;/&lt;path&gt;</code></td>
+<td>Set <code>account_name</code> in storage options or <code>AZURE_STORAGE_ACCOUNT_NAME</code> in the environment.</td>
+</tr>
+<tr>
+<td>Azure Blob Storage</td>
+<td><code>az://&lt;container&gt;@&lt;account&gt;.blob.core.windows.net/&lt;path&gt;</code></td>
+<td>The URI supplies the account. This form also accepts the <code>dfs.core.windows.net</code> suffix.</td>
+</tr>
+<tr>
+<td>Azure Data Lake Storage Gen2</td>
+<td><code>abfss://&lt;filesystem&gt;@&lt;account&gt;.dfs.core.windows.net/&lt;path&gt;</code></td>
+<td>The URI supplies the account.</td>
+</tr>
+<tr>
+<td>Azure Data Lake Storage Gen2</td>
+<td><code>abfss://&lt;filesystem&gt;/&lt;path&gt;</code></td>
+<td>Set <code>account_name</code> in storage options or <code>AZURE_STORAGE_ACCOUNT_NAME</code> in the environment.</td>
+</tr>
+<tr>
+<td>Microsoft Fabric OneLake</td>
+<td><code>abfss://&lt;workspace&gt;@onelake.dfs.fabric.microsoft.com/&lt;item&gt;.lakehouse/Files/&lt;path&gt;</code></td>
+<td>The URI supplies the account and selects the Fabric endpoint.</td>
+</tr>
+</tbody>
+</table>
+<p>Use the default Azure backend (<code>use_opendal=false</code>) for datasets with a non-empty
+URI path. With <code>use_opendal=true</code>, requests for <code>az://</code> and <code>abfss://</code> can repeat
+the dataset prefix in the object path.</p>
+<p>The qualified <code>az://</code> form requires a full account hostname. A bare authority
+such as <code>az://container@account/path</code> fails Azure URL validation. The default
+registry returns an unsupported-scheme error for <code>abfs://</code>, <code>adl://</code>, and direct
+<code>https://</code> URLs for Azure Blob Storage, ADLS Gen2, and OneLake.</p>
+<p>For example, with Azure credentials configured, open an ADLS Gen2 dataset using
+its filesystem name and account hostname.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
+</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a>
+</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
+</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a>    <span class="s2">"abfss://myfilesystem@storageaccount.dfs.core.windows.net/example.lance"</span>
+</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a><span class="p">)</span>
+</span></code></pre></div>
+<p>For OneLake, provide a Microsoft Entra token for the Storage audience. If the
+workspace name contains spaces, use
+<code>abfss://&lt;workspace-guid&gt;@onelake.dfs.fabric.microsoft.com/&lt;item-guid&gt;/Files/&lt;path&gt;</code>.
+See
+<a href="https://learn.microsoft.com/en-us/fabric/onelake/onelake-access-api">Connecting to Microsoft OneLake</a>.</p>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">os</span>
+</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a>
+</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
+</span><span id="__span-20-4"><a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a>
+</span><span id="__span-20-5"><a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
+</span><span id="__span-20-6"><a id="__codelineno-20-6" name="__codelineno-20-6" href="#__codelineno-20-6"></a>    <span class="s2">"abfss://analytics@onelake.dfs.fabric.microsoft.com/events.lakehouse/Files/example.lance"</span><span class="p">,</span>
+</span><span id="__span-20-7"><a id="__codelineno-20-7" name="__codelineno-20-7" href="#__codelineno-20-7"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span><span class="s2">"azure_storage_token"</span><span class="p">:</span> <span class="n">os</span><span class="o">.</span><span class="n">environ</span><span class="p">[</span><span class="s2">"AZURE_STORAGE_TOKEN"</span><span class="p">]},</span>
+</span><span id="__span-20-8"><a id="__codelineno-20-8" name="__codelineno-20-8" href="#__codelineno-20-8"></a><span class="p">)</span>
+</span></code></pre></div>
+<h3 id="credentials-and-storage-options">Credentials and storage options<a class="headerlink" href="#credentials-and-storage-options" title="Permanent link">&para;</a></h3>
 <p>Azure Blob Storage credentials can be configured by setting the <code>AZURE_STORAGE_ACCOUNT_NAME</code>
 and <code>AZURE_STORAGE_ACCOUNT_KEY</code> environment variables. Alternatively, you can pass
 the account name and key in the <code>storage_options</code> parameter:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-19-1"><a id="__codelineno-19-1" name="__codelineno-19-1" href="#__codelineno-19-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
-</span><span id="__span-19-2"><a id="__codelineno-19-2" name="__codelineno-19-2" href="#__codelineno-19-2"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
-</span><span id="__span-19-3"><a id="__codelineno-19-3" name="__codelineno-19-3" href="#__codelineno-19-3"></a>    <span class="s2">"az://my-container/my-dataset"</span><span class="p">,</span>
-</span><span id="__span-19-4"><a id="__codelineno-19-4" name="__codelineno-19-4" href="#__codelineno-19-4"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-19-5"><a id="__codelineno-19-5" name="__codelineno-19-5" href="#__codelineno-19-5"></a>        <span class="s2">"account_name"</span><span class="p">:</span> <span class="s2">"some-account"</span><span class="p">,</span>
-</span><span id="__span-19-6"><a id="__codelineno-19-6" name="__codelineno-19-6" href="#__codelineno-19-6"></a>        <span class="s2">"account_key"</span><span class="p">:</span> <span class="s2">"some-key"</span><span class="p">,</span>
-</span><span id="__span-19-7"><a id="__codelineno-19-7" name="__codelineno-19-7" href="#__codelineno-19-7"></a>    <span class="p">}</span>
-</span><span id="__span-19-8"><a id="__codelineno-19-8" name="__codelineno-19-8" href="#__codelineno-19-8"></a><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
+</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
+</span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>    <span class="s2">"az://my-container/my-dataset"</span><span class="p">,</span>
+</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a>        <span class="s2">"account_name"</span><span class="p">:</span> <span class="s2">"some-account"</span><span class="p">,</span>
+</span><span id="__span-21-6"><a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a>        <span class="s2">"account_key"</span><span class="p">:</span> <span class="s2">"some-key"</span><span class="p">,</span>
+</span><span id="__span-21-7"><a id="__codelineno-21-7" name="__codelineno-21-7" href="#__codelineno-21-7"></a>    <span class="p">}</span>
+</span><span id="__span-21-8"><a id="__codelineno-21-8" name="__codelineno-21-8" href="#__codelineno-21-8"></a><span class="p">)</span>
 </span></code></pre></div>
 <p>These keys can be used as both environment variables or keys in the <code>storage_options</code> parameter:</p>
 <table>
@@ -751,7 +880,7 @@ the account name and key in the <code>storage_options</code> parameter:</p>
 </tr>
 <tr>
 <td><code>azure_use_fabric_endpoint</code> / <code>use_fabric_endpoint</code></td>
-<td>Use object store with url scheme account.dfs.fabric.microsoft.com.</td>
+<td>Use the Microsoft Fabric endpoint for native Azure requests. A qualified Fabric URI selects this endpoint automatically.</td>
 </tr>
 <tr>
 <td><code>azure_msi_endpoint</code> / <code>azure_identity_endpoint</code> / <code>identity_endpoint</code> / <code>msi_endpoint</code></td>
@@ -783,17 +912,17 @@ the account name and key in the <code>storage_options</code> parameter:</p>
 <p>OSS credentials can be set in the environment variables <code>OSS_ACCESS_KEY_ID</code>,
 <code>OSS_ACCESS_KEY_SECRET</code>, <code>OSS_REGION</code>, and <code>OSS_SECURITY_TOKEN</code>. Alternatively, they can be
 passed as parameters to the <code>storage_options</code> parameter:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-20-1"><a id="__codelineno-20-1" name="__codelineno-20-1" href="#__codelineno-20-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
-</span><span id="__span-20-2"><a id="__codelineno-20-2" name="__codelineno-20-2" href="#__codelineno-20-2"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
-</span><span id="__span-20-3"><a id="__codelineno-20-3" name="__codelineno-20-3" href="#__codelineno-20-3"></a>    <span class="s2">"oss://bucket/path"</span><span class="p">,</span>
-</span><span id="__span-20-4"><a id="__codelineno-20-4" name="__codelineno-20-4" href="#__codelineno-20-4"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-20-5"><a id="__codelineno-20-5" name="__codelineno-20-5" href="#__codelineno-20-5"></a>        <span class="s2">"oss_region"</span><span class="p">:</span> <span class="s2">"oss-region"</span><span class="p">,</span>
-</span><span id="__span-20-6"><a id="__codelineno-20-6" name="__codelineno-20-6" href="#__codelineno-20-6"></a>        <span class="s2">"oss_endpoint"</span><span class="p">:</span> <span class="s2">"oss-endpoint"</span><span class="p">,</span>
-</span><span id="__span-20-7"><a id="__codelineno-20-7" name="__codelineno-20-7" href="#__codelineno-20-7"></a>        <span class="s2">"oss_access_key_id"</span><span class="p">:</span> <span class="s2">"my-access-key"</span><span class="p">,</span>
-</span><span id="__span-20-8"><a id="__codelineno-20-8" name="__codelineno-20-8" href="#__codelineno-20-8"></a>        <span class="s2">"oss_secret_access_key"</span><span class="p">:</span> <span class="s2">"my-secret-key"</span><span class="p">,</span>
-</span><span id="__span-20-9"><a id="__codelineno-20-9" name="__codelineno-20-9" href="#__codelineno-20-9"></a>        <span class="s2">"oss_security_token"</span><span class="p">:</span> <span class="s2">"my-session-token"</span><span class="p">,</span>
-</span><span id="__span-20-10"><a id="__codelineno-20-10" name="__codelineno-20-10" href="#__codelineno-20-10"></a>    <span class="p">}</span>
-</span><span id="__span-20-11"><a id="__codelineno-20-11" name="__codelineno-20-11" href="#__codelineno-20-11"></a><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
+</span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
+</span><span id="__span-22-3"><a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a>    <span class="s2">"oss://bucket/path"</span><span class="p">,</span>
+</span><span id="__span-22-4"><a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-22-5"><a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a>        <span class="s2">"oss_region"</span><span class="p">:</span> <span class="s2">"oss-region"</span><span class="p">,</span>
+</span><span id="__span-22-6"><a id="__codelineno-22-6" name="__codelineno-22-6" href="#__codelineno-22-6"></a>        <span class="s2">"oss_endpoint"</span><span class="p">:</span> <span class="s2">"oss-endpoint"</span><span class="p">,</span>
+</span><span id="__span-22-7"><a id="__codelineno-22-7" name="__codelineno-22-7" href="#__codelineno-22-7"></a>        <span class="s2">"oss_access_key_id"</span><span class="p">:</span> <span class="s2">"my-access-key"</span><span class="p">,</span>
+</span><span id="__span-22-8"><a id="__codelineno-22-8" name="__codelineno-22-8" href="#__codelineno-22-8"></a>        <span class="s2">"oss_secret_access_key"</span><span class="p">:</span> <span class="s2">"my-secret-key"</span><span class="p">,</span>
+</span><span id="__span-22-9"><a id="__codelineno-22-9" name="__codelineno-22-9" href="#__codelineno-22-9"></a>        <span class="s2">"oss_security_token"</span><span class="p">:</span> <span class="s2">"my-session-token"</span><span class="p">,</span>
+</span><span id="__span-22-10"><a id="__codelineno-22-10" name="__codelineno-22-10" href="#__codelineno-22-10"></a>    <span class="p">}</span>
+</span><span id="__span-22-11"><a id="__codelineno-22-11" name="__codelineno-22-11" href="#__codelineno-22-11"></a><span class="p">)</span>
 </span></code></pre></div>
 <table>
 <thead>
@@ -831,17 +960,17 @@ passed as parameters to the <code>storage_options</code> parameter:</p>
 Lance also accepts the corresponding <code>VOLCENGINE_</code> environment variable prefix.
 Alternatively, credentials can be passed as parameters to the <code>storage_options</code>
 parameter; explicit <code>storage_options</code> override environment variables:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-21-1"><a id="__codelineno-21-1" name="__codelineno-21-1" href="#__codelineno-21-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
-</span><span id="__span-21-2"><a id="__codelineno-21-2" name="__codelineno-21-2" href="#__codelineno-21-2"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
-</span><span id="__span-21-3"><a id="__codelineno-21-3" name="__codelineno-21-3" href="#__codelineno-21-3"></a>    <span class="s2">"tos://bucket/path"</span><span class="p">,</span>
-</span><span id="__span-21-4"><a id="__codelineno-21-4" name="__codelineno-21-4" href="#__codelineno-21-4"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-21-5"><a id="__codelineno-21-5" name="__codelineno-21-5" href="#__codelineno-21-5"></a>        <span class="s2">"tos_endpoint"</span><span class="p">:</span> <span class="s2">"https://tos-cn-beijing.volces.com"</span><span class="p">,</span>
-</span><span id="__span-21-6"><a id="__codelineno-21-6" name="__codelineno-21-6" href="#__codelineno-21-6"></a>        <span class="s2">"tos_region"</span><span class="p">:</span> <span class="s2">"cn-beijing"</span><span class="p">,</span>
-</span><span id="__span-21-7"><a id="__codelineno-21-7" name="__codelineno-21-7" href="#__codelineno-21-7"></a>        <span class="s2">"tos_access_key_id"</span><span class="p">:</span> <span class="s2">"my-access-key"</span><span class="p">,</span>
-</span><span id="__span-21-8"><a id="__codelineno-21-8" name="__codelineno-21-8" href="#__codelineno-21-8"></a>        <span class="s2">"tos_secret_access_key"</span><span class="p">:</span> <span class="s2">"my-secret-key"</span><span class="p">,</span>
-</span><span id="__span-21-9"><a id="__codelineno-21-9" name="__codelineno-21-9" href="#__codelineno-21-9"></a>        <span class="s2">"tos_security_token"</span><span class="p">:</span> <span class="s2">"my-session-token"</span><span class="p">,</span>
-</span><span id="__span-21-10"><a id="__codelineno-21-10" name="__codelineno-21-10" href="#__codelineno-21-10"></a>    <span class="p">}</span>
-</span><span id="__span-21-11"><a id="__codelineno-21-11" name="__codelineno-21-11" href="#__codelineno-21-11"></a><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
+</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
+</span><span id="__span-23-3"><a id="__codelineno-23-3" name="__codelineno-23-3" href="#__codelineno-23-3"></a>    <span class="s2">"tos://bucket/path"</span><span class="p">,</span>
+</span><span id="__span-23-4"><a id="__codelineno-23-4" name="__codelineno-23-4" href="#__codelineno-23-4"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-23-5"><a id="__codelineno-23-5" name="__codelineno-23-5" href="#__codelineno-23-5"></a>        <span class="s2">"tos_endpoint"</span><span class="p">:</span> <span class="s2">"https://tos-cn-beijing.volces.com"</span><span class="p">,</span>
+</span><span id="__span-23-6"><a id="__codelineno-23-6" name="__codelineno-23-6" href="#__codelineno-23-6"></a>        <span class="s2">"tos_region"</span><span class="p">:</span> <span class="s2">"cn-beijing"</span><span class="p">,</span>
+</span><span id="__span-23-7"><a id="__codelineno-23-7" name="__codelineno-23-7" href="#__codelineno-23-7"></a>        <span class="s2">"tos_access_key_id"</span><span class="p">:</span> <span class="s2">"my-access-key"</span><span class="p">,</span>
+</span><span id="__span-23-8"><a id="__codelineno-23-8" name="__codelineno-23-8" href="#__codelineno-23-8"></a>        <span class="s2">"tos_secret_access_key"</span><span class="p">:</span> <span class="s2">"my-secret-key"</span><span class="p">,</span>
+</span><span id="__span-23-9"><a id="__codelineno-23-9" name="__codelineno-23-9" href="#__codelineno-23-9"></a>        <span class="s2">"tos_security_token"</span><span class="p">:</span> <span class="s2">"my-session-token"</span><span class="p">,</span>
+</span><span id="__span-23-10"><a id="__codelineno-23-10" name="__codelineno-23-10" href="#__codelineno-23-10"></a>    <span class="p">}</span>
+</span><span id="__span-23-11"><a id="__codelineno-23-11" name="__codelineno-23-11" href="#__codelineno-23-11"></a><span class="p">)</span>
 </span></code></pre></div>
 <table>
 <thead>
@@ -874,7 +1003,7 @@ parameter; explicit <code>storage_options</code> override environment variables:
 </tbody>
 </table>
 <h2 id="tencent-cloud-cos-configuration">Tencent Cloud COS Configuration<a class="headerlink" href="#tencent-cloud-cos-configuration" title="Permanent link">&para;</a></h2>
-<p><a href="https://cloud.tencent.com/product/cos">COS (Cloud Object Storage)</a> credentials can be set in environment variables prefixed
+<p>Use <code>cos://bucket/path</code> or the Hadoop-compatible <code>cosn://bucket/path</code> for Tencent Cloud <a href="https://cloud.tencent.com/product/cos">COS (Cloud Object Storage)</a>. Credentials can be set in environment variables prefixed
 with <code>COS_</code> or <code>TENCENTCLOUD_</code> (for example, <code>COS_ENDPOINT</code>, <code>COS_SECRET_ID</code>,
 <code>COS_SECRET_KEY</code>, <code>TENCENTCLOUD_REGION</code>, <code>TENCENTCLOUD_SECURITY_TOKEN</code>).
 Alternatively, credentials can be passed as parameters to the <code>storage_options</code>
@@ -882,22 +1011,22 @@ parameter; explicit <code>storage_options</code> override environment variables:
 <div class="tabbed-set tabbed-alternate" data-tabs="5:2"><input checked="checked" id="__tabbed_5_1" name="__tabbed_5" type="radio" /><input id="__tabbed_5_2" name="__tabbed_5" type="radio" /><div class="tabbed-labels"><label for="__tabbed_5_1">Python</label><label for="__tabbed_5_2">Rust</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
-<div class="language-python highlight"><pre><span></span><code><span id="__span-22-1"><a id="__codelineno-22-1" name="__codelineno-22-1" href="#__codelineno-22-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
-</span><span id="__span-22-2"><a id="__codelineno-22-2" name="__codelineno-22-2" href="#__codelineno-22-2"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
-</span><span id="__span-22-3"><a id="__codelineno-22-3" name="__codelineno-22-3" href="#__codelineno-22-3"></a>    <span class="s2">"cos://bucket/path"</span><span class="p">,</span>
-</span><span id="__span-22-4"><a id="__codelineno-22-4" name="__codelineno-22-4" href="#__codelineno-22-4"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-22-5"><a id="__codelineno-22-5" name="__codelineno-22-5" href="#__codelineno-22-5"></a>        <span class="s2">"cos_endpoint"</span><span class="p">:</span> <span class="s2">"https://cos.ap-guangzhou.myqcloud.com"</span><span class="p">,</span>
-</span><span id="__span-22-6"><a id="__codelineno-22-6" name="__codelineno-22-6" href="#__codelineno-22-6"></a>        <span class="s2">"cos_secret_id"</span><span class="p">:</span> <span class="s2">"my-secret-id"</span><span class="p">,</span>
-</span><span id="__span-22-7"><a id="__codelineno-22-7" name="__codelineno-22-7" href="#__codelineno-22-7"></a>        <span class="s2">"cos_secret_key"</span><span class="p">:</span> <span class="s2">"my-secret-key"</span><span class="p">,</span>
-</span><span id="__span-22-8"><a id="__codelineno-22-8" name="__codelineno-22-8" href="#__codelineno-22-8"></a>    <span class="p">}</span>
-</span><span id="__span-22-9"><a id="__codelineno-22-9" name="__codelineno-22-9" href="#__codelineno-22-9"></a><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
+</span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
+</span><span id="__span-24-3"><a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a>    <span class="s2">"cos://bucket/path"</span><span class="p">,</span>
+</span><span id="__span-24-4"><a id="__codelineno-24-4" name="__codelineno-24-4" href="#__codelineno-24-4"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-24-5"><a id="__codelineno-24-5" name="__codelineno-24-5" href="#__codelineno-24-5"></a>        <span class="s2">"cos_endpoint"</span><span class="p">:</span> <span class="s2">"https://cos.ap-guangzhou.myqcloud.com"</span><span class="p">,</span>
+</span><span id="__span-24-6"><a id="__codelineno-24-6" name="__codelineno-24-6" href="#__codelineno-24-6"></a>        <span class="s2">"cos_secret_id"</span><span class="p">:</span> <span class="s2">"my-secret-id"</span><span class="p">,</span>
+</span><span id="__span-24-7"><a id="__codelineno-24-7" name="__codelineno-24-7" href="#__codelineno-24-7"></a>        <span class="s2">"cos_secret_key"</span><span class="p">:</span> <span class="s2">"my-secret-key"</span><span class="p">,</span>
+</span><span id="__span-24-8"><a id="__codelineno-24-8" name="__codelineno-24-8" href="#__codelineno-24-8"></a>    <span class="p">}</span>
+</span><span id="__span-24-9"><a id="__codelineno-24-9" name="__codelineno-24-9" href="#__codelineno-24-9"></a><span class="p">)</span>
 </span></code></pre></div>
 </div>
 <div class="tabbed-block">
 <p>In this Lance distribution, <code>tencent</code> is already part of the <strong>default
 features</strong> of the <code>lance</code> crate, so simply depending on <code>lance</code> is enough:</p>
-<div class="language-toml highlight"><pre><span></span><code><span id="__span-23-1"><a id="__codelineno-23-1" name="__codelineno-23-1" href="#__codelineno-23-1"></a><span class="k">[dependencies]</span>
-</span><span id="__span-23-2"><a id="__codelineno-23-2" name="__codelineno-23-2" href="#__codelineno-23-2"></a><span class="n">lance</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"*"</span>
+<div class="language-toml highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="k">[dependencies]</span>
+</span><span id="__span-25-2"><a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a><span class="n">lance</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"*"</span>
 </span></code></pre></div>
 <p>You only need to enable the <code>tencent</code> feature explicitly in the following
 cases:</p>
@@ -921,7 +1050,11 @@ cases:</p>
 <tbody>
 <tr>
 <td><code>cos_endpoint</code></td>
-<td>COS endpoint. Required (for example, <code>https://cos.ap-guangzhou.myqcloud.com</code>). Can also be set via the <code>COS_ENDPOINT</code> environment variable.</td>
+<td>COS endpoint (for example, <code>https://cos.ap-guangzhou.myqcloud.com</code>). Can also be set via <code>COS_ENDPOINT</code>. If omitted, a region is required.</td>
+</tr>
+<tr>
+<td><code>cos_region</code></td>
+<td>COS region (for example, <code>ap-guangzhou</code>), used to construct the default endpoint. Can also be set via <code>COS_REGION</code> or <code>TENCENTCLOUD_REGION</code>.</td>
 </tr>
 <tr>
 <td><code>cos_secret_id</code></td>
@@ -930,6 +1063,10 @@ cases:</p>
 <tr>
 <td><code>cos_secret_key</code></td>
 <td>Secret key used for COS authentication. Optional if credentials are provided by environment.</td>
+</tr>
+<tr>
+<td><code>cos_security_token</code></td>
+<td>Session token for temporary COS credentials. Can also be supplied via <code>TENCENTCLOUD_SECURITY_TOKEN</code>.</td>
 </tr>
 <tr>
 <td><code>cos_enable_versioning</code></td>
@@ -946,12 +1083,9 @@ for COS writes. Pass the same <code>commit_lock</code> implementation to every P
 writer, or provide a custom <code>CommitHandler</code> in Rust. Reads do not require a
 commit lock.</p>
 </div>
-<div class="admonition note">
-<p class="admonition-title">Note</p>
-<p>The OpenDAL <code>CosConfig</code> currently exposes a limited set of options. Additional
-settings such as the security token (<code>TENCENTCLOUD_SECURITY_TOKEN</code>) and region
-(<code>TENCENTCLOUD_REGION</code>) must be configured via environment variables.</p>
-</div>
+<p>Namespace-vended COS storage options can include the region, temporary secret
+ID/key and session token. Lance refreshes the object store when the namespace
+refreshes these credentials.</p>
 <h2 id="hugging-face-configuration">Hugging Face Configuration<a class="headerlink" href="#hugging-face-configuration" title="Permanent link">&para;</a></h2>
 <p>Use <code>hf://datasets/&lt;owner&gt;/&lt;repo&gt;/&lt;path&gt;</code> to read a Lance dataset hosted on
 Hugging Face. Append <code>@&lt;revision&gt;</code> to the repository to pin a commit, branch,
@@ -995,12 +1129,12 @@ including changes behind a moving branch or tag, may remain invisible while
 cached results are reused. HTTP download URLs refresh near expiry, and issued
 URLs may remain usable until expiry after Hub permissions change. The cache
 reduces Hub resolution requests; it does not cache file contents.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-24-1"><a id="__codelineno-24-1" name="__codelineno-24-1" href="#__codelineno-24-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
-</span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a>
-</span><span id="__span-24-3"><a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
-</span><span id="__span-24-4"><a id="__codelineno-24-4" name="__codelineno-24-4" href="#__codelineno-24-4"></a>    <span class="s2">"hf://datasets/owner/repo/data.lance"</span><span class="p">,</span>
-</span><span id="__span-24-5"><a id="__codelineno-24-5" name="__codelineno-24-5" href="#__codelineno-24-5"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span><span class="s2">"hf_enable_resolve_cache"</span><span class="p">:</span> <span class="s2">"true"</span><span class="p">},</span>
-</span><span id="__span-24-6"><a id="__codelineno-24-6" name="__codelineno-24-6" href="#__codelineno-24-6"></a><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
+</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a>
+</span><span id="__span-26-3"><a id="__codelineno-26-3" name="__codelineno-26-3" href="#__codelineno-26-3"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
+</span><span id="__span-26-4"><a id="__codelineno-26-4" name="__codelineno-26-4" href="#__codelineno-26-4"></a>    <span class="s2">"hf://datasets/owner/repo/data.lance"</span><span class="p">,</span>
+</span><span id="__span-26-5"><a id="__codelineno-26-5" name="__codelineno-26-5" href="#__codelineno-26-5"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span><span class="s2">"hf_enable_resolve_cache"</span><span class="p">:</span> <span class="s2">"true"</span><span class="p">},</span>
+</span><span id="__span-26-6"><a id="__codelineno-26-6" name="__codelineno-26-6" href="#__codelineno-26-6"></a><span class="p">)</span>
 </span></code></pre></div>
 <h2 id="goosefs-configuration">GooseFS Configuration<a class="headerlink" href="#goosefs-configuration" title="Permanent link">&para;</a></h2>
 <p><a href="https://cloud.tencent.com/product/goosefs">GooseFS</a> is a distributed caching
@@ -1056,22 +1190,22 @@ same path is used consistently for reads and writes of a given dataset.</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="6:3"><input checked="checked" id="__tabbed_6_1" name="__tabbed_6" type="radio" /><input id="__tabbed_6_2" name="__tabbed_6" type="radio" /><input id="__tabbed_6_3" name="__tabbed_6" type="radio" /><div class="tabbed-labels"><label for="__tabbed_6_1">Python</label><label for="__tabbed_6_2">Rust</label><label for="__tabbed_6_3">Java</label></div>
 <div class="tabbed-content">
 <div class="tabbed-block">
-<div class="language-python highlight"><pre><span></span><code><span id="__span-25-1"><a id="__codelineno-25-1" name="__codelineno-25-1" href="#__codelineno-25-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
-</span><span id="__span-25-2"><a id="__codelineno-25-2" name="__codelineno-25-2" href="#__codelineno-25-2"></a>
-</span><span id="__span-25-3"><a id="__codelineno-25-3" name="__codelineno-25-3" href="#__codelineno-25-3"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
-</span><span id="__span-25-4"><a id="__codelineno-25-4" name="__codelineno-25-4" href="#__codelineno-25-4"></a>    <span class="s2">"goosefs://10.0.0.1:9200/data/my-dataset.lance"</span><span class="p">,</span>
-</span><span id="__span-25-5"><a id="__codelineno-25-5" name="__codelineno-25-5" href="#__codelineno-25-5"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-25-6"><a id="__codelineno-25-6" name="__codelineno-25-6" href="#__codelineno-25-6"></a>        <span class="s2">"goosefs_auth_type"</span><span class="p">:</span> <span class="s2">"simple"</span><span class="p">,</span>
-</span><span id="__span-25-7"><a id="__codelineno-25-7" name="__codelineno-25-7" href="#__codelineno-25-7"></a>        <span class="s2">"goosefs_auth_username"</span><span class="p">:</span> <span class="s2">"lance"</span><span class="p">,</span>
-</span><span id="__span-25-8"><a id="__codelineno-25-8" name="__codelineno-25-8" href="#__codelineno-25-8"></a>    <span class="p">},</span>
-</span><span id="__span-25-9"><a id="__codelineno-25-9" name="__codelineno-25-9" href="#__codelineno-25-9"></a><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
+</span><span id="__span-27-2"><a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>
+</span><span id="__span-27-3"><a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
+</span><span id="__span-27-4"><a id="__codelineno-27-4" name="__codelineno-27-4" href="#__codelineno-27-4"></a>    <span class="s2">"goosefs://10.0.0.1:9200/data/my-dataset.lance"</span><span class="p">,</span>
+</span><span id="__span-27-5"><a id="__codelineno-27-5" name="__codelineno-27-5" href="#__codelineno-27-5"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-27-6"><a id="__codelineno-27-6" name="__codelineno-27-6" href="#__codelineno-27-6"></a>        <span class="s2">"goosefs_auth_type"</span><span class="p">:</span> <span class="s2">"simple"</span><span class="p">,</span>
+</span><span id="__span-27-7"><a id="__codelineno-27-7" name="__codelineno-27-7" href="#__codelineno-27-7"></a>        <span class="s2">"goosefs_auth_username"</span><span class="p">:</span> <span class="s2">"lance"</span><span class="p">,</span>
+</span><span id="__span-27-8"><a id="__codelineno-27-8" name="__codelineno-27-8" href="#__codelineno-27-8"></a>    <span class="p">},</span>
+</span><span id="__span-27-9"><a id="__codelineno-27-9" name="__codelineno-27-9" href="#__codelineno-27-9"></a><span class="p">)</span>
 </span></code></pre></div>
 </div>
 <div class="tabbed-block">
 <p>In this Lance distribution, <code>goosefs</code> is already part of the <strong>default
 features</strong> of the <code>lance</code> crate, so simply depending on <code>lance</code> is enough:</p>
-<div class="language-toml highlight"><pre><span></span><code><span id="__span-26-1"><a id="__codelineno-26-1" name="__codelineno-26-1" href="#__codelineno-26-1"></a><span class="k">[dependencies]</span>
-</span><span id="__span-26-2"><a id="__codelineno-26-2" name="__codelineno-26-2" href="#__codelineno-26-2"></a><span class="n">lance</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"*"</span>
+<div class="language-toml highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="k">[dependencies]</span>
+</span><span id="__span-28-2"><a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a><span class="n">lance</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"*"</span>
 </span></code></pre></div>
 <p>You only need to enable the <code>goosefs</code> feature explicitly in the following
 cases:</p>
@@ -1084,55 +1218,55 @@ cases:</p>
 </ul>
 <p>Open the underlying <code>lance_io::object_store::ObjectStore</code> directly (mirrors
 the integration test in <code>rust/lance-io/tests/goosefs_integration.rs</code>):</p>
-<div class="language-rust highlight"><pre><span></span><code><span id="__span-27-1"><a id="__codelineno-27-1" name="__codelineno-27-1" href="#__codelineno-27-1"></a><span class="k">use</span><span class="w"> </span><span class="n">lance_io</span><span class="p">::</span><span class="n">object_store</span><span class="p">::</span><span class="n">ObjectStore</span><span class="p">;</span>
-</span><span id="__span-27-2"><a id="__codelineno-27-2" name="__codelineno-27-2" href="#__codelineno-27-2"></a>
-</span><span id="__span-27-3"><a id="__codelineno-27-3" name="__codelineno-27-3" href="#__codelineno-27-3"></a><span class="kd">let</span><span class="w"> </span><span class="n">uri</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"goosefs://10.0.0.1:9200/lance-test/lance-io"</span><span class="p">;</span>
-</span><span id="__span-27-4"><a id="__codelineno-27-4" name="__codelineno-27-4" href="#__codelineno-27-4"></a><span class="kd">let</span><span class="w"> </span><span class="p">(</span><span class="n">store</span><span class="p">,</span><span class="w"> </span><span class="n">path</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ObjectStore</span><span class="p">::</span><span class="n">from_uri</span><span class="p">(</span><span class="n">uri</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
-</span><span id="__span-27-5"><a id="__codelineno-27-5" name="__codelineno-27-5" href="#__codelineno-27-5"></a>
-</span><span id="__span-27-6"><a id="__codelineno-27-6" name="__codelineno-27-6" href="#__codelineno-27-6"></a><span class="c1">// Read / write through the underlying `object_store::ObjectStore` API</span>
-</span><span id="__span-27-7"><a id="__codelineno-27-7" name="__codelineno-27-7" href="#__codelineno-27-7"></a><span class="n">store</span><span class="p">.</span><span class="n">inner</span><span class="p">.</span><span class="n">put</span><span class="p">(</span><span class="o">&amp;</span><span class="n">path</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="o">&amp;</span><span class="s">b"hello"</span><span class="p">[</span><span class="o">..</span><span class="p">]).</span><span class="n">into</span><span class="p">()).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
-</span><span id="__span-27-8"><a id="__codelineno-27-8" name="__codelineno-27-8" href="#__codelineno-27-8"></a><span class="kd">let</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">store</span><span class="p">.</span><span class="n">inner</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="o">&amp;</span><span class="n">path</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
-</span><span id="__span-27-9"><a id="__codelineno-27-9" name="__codelineno-27-9" href="#__codelineno-27-9"></a><span class="kd">let</span><span class="w"> </span><span class="n">bytes</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">result</span><span class="p">.</span><span class="n">bytes</span><span class="p">().</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a><span class="k">use</span><span class="w"> </span><span class="n">lance_io</span><span class="p">::</span><span class="n">object_store</span><span class="p">::</span><span class="n">ObjectStore</span><span class="p">;</span>
+</span><span id="__span-29-2"><a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a>
+</span><span id="__span-29-3"><a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a><span class="kd">let</span><span class="w"> </span><span class="n">uri</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s">"goosefs://10.0.0.1:9200/lance-test/lance-io"</span><span class="p">;</span>
+</span><span id="__span-29-4"><a id="__codelineno-29-4" name="__codelineno-29-4" href="#__codelineno-29-4"></a><span class="kd">let</span><span class="w"> </span><span class="p">(</span><span class="n">store</span><span class="p">,</span><span class="w"> </span><span class="n">path</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ObjectStore</span><span class="p">::</span><span class="n">from_uri</span><span class="p">(</span><span class="n">uri</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+</span><span id="__span-29-5"><a id="__codelineno-29-5" name="__codelineno-29-5" href="#__codelineno-29-5"></a>
+</span><span id="__span-29-6"><a id="__codelineno-29-6" name="__codelineno-29-6" href="#__codelineno-29-6"></a><span class="c1">// Read / write through the underlying `object_store::ObjectStore` API</span>
+</span><span id="__span-29-7"><a id="__codelineno-29-7" name="__codelineno-29-7" href="#__codelineno-29-7"></a><span class="n">store</span><span class="p">.</span><span class="n">inner</span><span class="p">.</span><span class="n">put</span><span class="p">(</span><span class="o">&amp;</span><span class="n">path</span><span class="p">,</span><span class="w"> </span><span class="p">(</span><span class="o">&amp;</span><span class="s">b"hello"</span><span class="p">[</span><span class="o">..</span><span class="p">]).</span><span class="n">into</span><span class="p">()).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+</span><span id="__span-29-8"><a id="__codelineno-29-8" name="__codelineno-29-8" href="#__codelineno-29-8"></a><span class="kd">let</span><span class="w"> </span><span class="n">result</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">store</span><span class="p">.</span><span class="n">inner</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="o">&amp;</span><span class="n">path</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+</span><span id="__span-29-9"><a id="__codelineno-29-9" name="__codelineno-29-9" href="#__codelineno-29-9"></a><span class="kd">let</span><span class="w"> </span><span class="n">bytes</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">result</span><span class="p">.</span><span class="n">bytes</span><span class="p">().</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
 </span></code></pre></div>
 <p>Open a Lance dataset with custom storage options:</p>
-<div class="language-rust highlight"><pre><span></span><code><span id="__span-28-1"><a id="__codelineno-28-1" name="__codelineno-28-1" href="#__codelineno-28-1"></a><span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">collections</span><span class="p">::</span><span class="n">HashMap</span><span class="p">;</span>
-</span><span id="__span-28-2"><a id="__codelineno-28-2" name="__codelineno-28-2" href="#__codelineno-28-2"></a><span class="k">use</span><span class="w"> </span><span class="n">lance</span><span class="p">::</span><span class="n">dataset</span><span class="p">::</span><span class="n">DatasetBuilder</span><span class="p">;</span>
-</span><span id="__span-28-3"><a id="__codelineno-28-3" name="__codelineno-28-3" href="#__codelineno-28-3"></a>
-</span><span id="__span-28-4"><a id="__codelineno-28-4" name="__codelineno-28-4" href="#__codelineno-28-4"></a><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">storage_options</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">HashMap</span><span class="p">::</span><span class="n">new</span><span class="p">();</span>
-</span><span id="__span-28-5"><a id="__codelineno-28-5" name="__codelineno-28-5" href="#__codelineno-28-5"></a><span class="n">storage_options</span><span class="p">.</span><span class="n">insert</span><span class="p">(</span><span class="s">"goosefs_master_addr"</span><span class="p">.</span><span class="n">to_string</span><span class="p">(),</span><span class="w"> </span><span class="s">"10.0.0.1:9200"</span><span class="p">.</span><span class="n">to_string</span><span class="p">());</span>
-</span><span id="__span-28-6"><a id="__codelineno-28-6" name="__codelineno-28-6" href="#__codelineno-28-6"></a><span class="n">storage_options</span><span class="p">.</span><span class="n">insert</span><span class="p">(</span><span class="s">"goosefs_auth_type"</span><span class="p">.</span><span class="n">to_string</span><span class="p">(),</span><span class="w"> </span><span class="s">"simple"</span><span class="p">.</span><span class="n">to_string</span><span class="p">());</span>
-</span><span id="__span-28-7"><a id="__codelineno-28-7" name="__codelineno-28-7" href="#__codelineno-28-7"></a><span class="n">storage_options</span><span class="p">.</span><span class="n">insert</span><span class="p">(</span><span class="s">"goosefs_auth_username"</span><span class="p">.</span><span class="n">to_string</span><span class="p">(),</span><span class="w"> </span><span class="s">"lance"</span><span class="p">.</span><span class="n">to_string</span><span class="p">());</span>
-</span><span id="__span-28-8"><a id="__codelineno-28-8" name="__codelineno-28-8" href="#__codelineno-28-8"></a>
-</span><span id="__span-28-9"><a id="__codelineno-28-9" name="__codelineno-28-9" href="#__codelineno-28-9"></a><span class="kd">let</span><span class="w"> </span><span class="n">dataset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">DatasetBuilder</span><span class="p">::</span><span class="n">from_uri</span><span class="p">(</span><span class="s">"goosefs://10.0.0.1:9200/data/my-dataset.lance"</span><span class="p">)</span>
-</span><span id="__span-28-10"><a id="__codelineno-28-10" name="__codelineno-28-10" href="#__codelineno-28-10"></a><span class="w">    </span><span class="p">.</span><span class="n">with_storage_options</span><span class="p">(</span><span class="n">storage_options</span><span class="p">)</span>
-</span><span id="__span-28-11"><a id="__codelineno-28-11" name="__codelineno-28-11" href="#__codelineno-28-11"></a><span class="w">    </span><span class="p">.</span><span class="n">load</span><span class="p">()</span>
-</span><span id="__span-28-12"><a id="__codelineno-28-12" name="__codelineno-28-12" href="#__codelineno-28-12"></a><span class="w">    </span><span class="p">.</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+<div class="language-rust highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">collections</span><span class="p">::</span><span class="n">HashMap</span><span class="p">;</span>
+</span><span id="__span-30-2"><a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a><span class="k">use</span><span class="w"> </span><span class="n">lance</span><span class="p">::</span><span class="n">dataset</span><span class="p">::</span><span class="n">builder</span><span class="p">::</span><span class="n">DatasetBuilder</span><span class="p">;</span>
+</span><span id="__span-30-3"><a id="__codelineno-30-3" name="__codelineno-30-3" href="#__codelineno-30-3"></a>
+</span><span id="__span-30-4"><a id="__codelineno-30-4" name="__codelineno-30-4" href="#__codelineno-30-4"></a><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">storage_options</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">HashMap</span><span class="p">::</span><span class="n">new</span><span class="p">();</span>
+</span><span id="__span-30-5"><a id="__codelineno-30-5" name="__codelineno-30-5" href="#__codelineno-30-5"></a><span class="n">storage_options</span><span class="p">.</span><span class="n">insert</span><span class="p">(</span><span class="s">"goosefs_master_addr"</span><span class="p">.</span><span class="n">to_string</span><span class="p">(),</span><span class="w"> </span><span class="s">"10.0.0.1:9200"</span><span class="p">.</span><span class="n">to_string</span><span class="p">());</span>
+</span><span id="__span-30-6"><a id="__codelineno-30-6" name="__codelineno-30-6" href="#__codelineno-30-6"></a><span class="n">storage_options</span><span class="p">.</span><span class="n">insert</span><span class="p">(</span><span class="s">"goosefs_auth_type"</span><span class="p">.</span><span class="n">to_string</span><span class="p">(),</span><span class="w"> </span><span class="s">"simple"</span><span class="p">.</span><span class="n">to_string</span><span class="p">());</span>
+</span><span id="__span-30-7"><a id="__codelineno-30-7" name="__codelineno-30-7" href="#__codelineno-30-7"></a><span class="n">storage_options</span><span class="p">.</span><span class="n">insert</span><span class="p">(</span><span class="s">"goosefs_auth_username"</span><span class="p">.</span><span class="n">to_string</span><span class="p">(),</span><span class="w"> </span><span class="s">"lance"</span><span class="p">.</span><span class="n">to_string</span><span class="p">());</span>
+</span><span id="__span-30-8"><a id="__codelineno-30-8" name="__codelineno-30-8" href="#__codelineno-30-8"></a>
+</span><span id="__span-30-9"><a id="__codelineno-30-9" name="__codelineno-30-9" href="#__codelineno-30-9"></a><span class="kd">let</span><span class="w"> </span><span class="n">dataset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">DatasetBuilder</span><span class="p">::</span><span class="n">from_uri</span><span class="p">(</span><span class="s">"goosefs://10.0.0.1:9200/data/my-dataset.lance"</span><span class="p">)</span>
+</span><span id="__span-30-10"><a id="__codelineno-30-10" name="__codelineno-30-10" href="#__codelineno-30-10"></a><span class="w">    </span><span class="p">.</span><span class="n">with_storage_options</span><span class="p">(</span><span class="n">storage_options</span><span class="p">)</span>
+</span><span id="__span-30-11"><a id="__codelineno-30-11" name="__codelineno-30-11" href="#__codelineno-30-11"></a><span class="w">    </span><span class="p">.</span><span class="n">load</span><span class="p">()</span>
+</span><span id="__span-30-12"><a id="__codelineno-30-12" name="__codelineno-30-12" href="#__codelineno-30-12"></a><span class="w">    </span><span class="p">.</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
 </span></code></pre></div>
 </div>
 <div class="tabbed-block">
 <p>Pass the GooseFS configuration through <code>ReadOptions.setStorageOptions</code>
 when opening the dataset:</p>
-<div class="language-java highlight"><pre><span></span><code><span id="__span-29-1"><a id="__codelineno-29-1" name="__codelineno-29-1" href="#__codelineno-29-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">org.lance.Dataset</span><span class="p">;</span>
-</span><span id="__span-29-2"><a id="__codelineno-29-2" name="__codelineno-29-2" href="#__codelineno-29-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">org.lance.ReadOptions</span><span class="p">;</span>
-</span><span id="__span-29-3"><a id="__codelineno-29-3" name="__codelineno-29-3" href="#__codelineno-29-3"></a>
-</span><span id="__span-29-4"><a id="__codelineno-29-4" name="__codelineno-29-4" href="#__codelineno-29-4"></a><span class="kn">import</span><span class="w"> </span><span class="nn">java.util.HashMap</span><span class="p">;</span>
-</span><span id="__span-29-5"><a id="__codelineno-29-5" name="__codelineno-29-5" href="#__codelineno-29-5"></a><span class="kn">import</span><span class="w"> </span><span class="nn">java.util.Map</span><span class="p">;</span>
-</span><span id="__span-29-6"><a id="__codelineno-29-6" name="__codelineno-29-6" href="#__codelineno-29-6"></a>
-</span><span id="__span-29-7"><a id="__codelineno-29-7" name="__codelineno-29-7" href="#__codelineno-29-7"></a><span class="n">Map</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">storageOptions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">HashMap</span><span class="o">&lt;&gt;</span><span class="p">();</span>
-</span><span id="__span-29-8"><a id="__codelineno-29-8" name="__codelineno-29-8" href="#__codelineno-29-8"></a><span class="n">storageOptions</span><span class="p">.</span><span class="na">put</span><span class="p">(</span><span class="s">"goosefs_master_addr"</span><span class="p">,</span><span class="w"> </span><span class="s">"10.0.0.1:9200"</span><span class="p">);</span>
-</span><span id="__span-29-9"><a id="__codelineno-29-9" name="__codelineno-29-9" href="#__codelineno-29-9"></a><span class="n">storageOptions</span><span class="p">.</span><span class="na">put</span><span class="p">(</span><span class="s">"goosefs_auth_type"</span><span class="p">,</span><span class="w"> </span><span class="s">"simple"</span><span class="p">);</span>
-</span><span id="__span-29-10"><a id="__codelineno-29-10" name="__codelineno-29-10" href="#__codelineno-29-10"></a><span class="n">storageOptions</span><span class="p">.</span><span class="na">put</span><span class="p">(</span><span class="s">"goosefs_auth_username"</span><span class="p">,</span><span class="w"> </span><span class="s">"lance"</span><span class="p">);</span>
-</span><span id="__span-29-11"><a id="__codelineno-29-11" name="__codelineno-29-11" href="#__codelineno-29-11"></a>
-</span><span id="__span-29-12"><a id="__codelineno-29-12" name="__codelineno-29-12" href="#__codelineno-29-12"></a><span class="n">ReadOptions</span><span class="w"> </span><span class="n">options</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">ReadOptions</span><span class="p">.</span><span class="na">Builder</span><span class="p">()</span>
-</span><span id="__span-29-13"><a id="__codelineno-29-13" name="__codelineno-29-13" href="#__codelineno-29-13"></a><span class="w">    </span><span class="p">.</span><span class="na">setStorageOptions</span><span class="p">(</span><span class="n">storageOptions</span><span class="p">)</span>
-</span><span id="__span-29-14"><a id="__codelineno-29-14" name="__codelineno-29-14" href="#__codelineno-29-14"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
-</span><span id="__span-29-15"><a id="__codelineno-29-15" name="__codelineno-29-15" href="#__codelineno-29-15"></a>
-</span><span id="__span-29-16"><a id="__codelineno-29-16" name="__codelineno-29-16" href="#__codelineno-29-16"></a><span class="k">try</span><span class="w"> </span><span class="p">(</span><span class="n">Dataset</span><span class="w"> </span><span class="n">dataset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Dataset</span><span class="p">.</span><span class="na">open</span><span class="p">()</span>
-</span><span id="__span-29-17"><a id="__codelineno-29-17" name="__codelineno-29-17" href="#__codelineno-29-17"></a><span class="w">        </span><span class="p">.</span><span class="na">uri</span><span class="p">(</span><span class="s">"goosefs://10.0.0.1:9200/data/my-dataset.lance"</span><span class="p">)</span>
-</span><span id="__span-29-18"><a id="__codelineno-29-18" name="__codelineno-29-18" href="#__codelineno-29-18"></a><span class="w">        </span><span class="p">.</span><span class="na">readOptions</span><span class="p">(</span><span class="n">options</span><span class="p">)</span>
-</span><span id="__span-29-19"><a id="__codelineno-29-19" name="__codelineno-29-19" href="#__codelineno-29-19"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
-</span><span id="__span-29-20"><a id="__codelineno-29-20" name="__codelineno-29-20" href="#__codelineno-29-20"></a><span class="w">    </span><span class="c1">// ... use the dataset</span>
-</span><span id="__span-29-21"><a id="__codelineno-29-21" name="__codelineno-29-21" href="#__codelineno-29-21"></a><span class="p">}</span>
+<div class="language-java highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">org.lance.Dataset</span><span class="p">;</span>
+</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">org.lance.ReadOptions</span><span class="p">;</span>
+</span><span id="__span-31-3"><a id="__codelineno-31-3" name="__codelineno-31-3" href="#__codelineno-31-3"></a>
+</span><span id="__span-31-4"><a id="__codelineno-31-4" name="__codelineno-31-4" href="#__codelineno-31-4"></a><span class="kn">import</span><span class="w"> </span><span class="nn">java.util.HashMap</span><span class="p">;</span>
+</span><span id="__span-31-5"><a id="__codelineno-31-5" name="__codelineno-31-5" href="#__codelineno-31-5"></a><span class="kn">import</span><span class="w"> </span><span class="nn">java.util.Map</span><span class="p">;</span>
+</span><span id="__span-31-6"><a id="__codelineno-31-6" name="__codelineno-31-6" href="#__codelineno-31-6"></a>
+</span><span id="__span-31-7"><a id="__codelineno-31-7" name="__codelineno-31-7" href="#__codelineno-31-7"></a><span class="n">Map</span><span class="o">&lt;</span><span class="n">String</span><span class="p">,</span><span class="w"> </span><span class="n">String</span><span class="o">&gt;</span><span class="w"> </span><span class="n">storageOptions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">HashMap</span><span class="o">&lt;&gt;</span><span class="p">();</span>
+</span><span id="__span-31-8"><a id="__codelineno-31-8" name="__codelineno-31-8" href="#__codelineno-31-8"></a><span class="n">storageOptions</span><span class="p">.</span><span class="na">put</span><span class="p">(</span><span class="s">"goosefs_master_addr"</span><span class="p">,</span><span class="w"> </span><span class="s">"10.0.0.1:9200"</span><span class="p">);</span>
+</span><span id="__span-31-9"><a id="__codelineno-31-9" name="__codelineno-31-9" href="#__codelineno-31-9"></a><span class="n">storageOptions</span><span class="p">.</span><span class="na">put</span><span class="p">(</span><span class="s">"goosefs_auth_type"</span><span class="p">,</span><span class="w"> </span><span class="s">"simple"</span><span class="p">);</span>
+</span><span id="__span-31-10"><a id="__codelineno-31-10" name="__codelineno-31-10" href="#__codelineno-31-10"></a><span class="n">storageOptions</span><span class="p">.</span><span class="na">put</span><span class="p">(</span><span class="s">"goosefs_auth_username"</span><span class="p">,</span><span class="w"> </span><span class="s">"lance"</span><span class="p">);</span>
+</span><span id="__span-31-11"><a id="__codelineno-31-11" name="__codelineno-31-11" href="#__codelineno-31-11"></a>
+</span><span id="__span-31-12"><a id="__codelineno-31-12" name="__codelineno-31-12" href="#__codelineno-31-12"></a><span class="n">ReadOptions</span><span class="w"> </span><span class="n">options</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">new</span><span class="w"> </span><span class="n">ReadOptions</span><span class="p">.</span><span class="na">Builder</span><span class="p">()</span>
+</span><span id="__span-31-13"><a id="__codelineno-31-13" name="__codelineno-31-13" href="#__codelineno-31-13"></a><span class="w">    </span><span class="p">.</span><span class="na">setStorageOptions</span><span class="p">(</span><span class="n">storageOptions</span><span class="p">)</span>
+</span><span id="__span-31-14"><a id="__codelineno-31-14" name="__codelineno-31-14" href="#__codelineno-31-14"></a><span class="w">    </span><span class="p">.</span><span class="na">build</span><span class="p">();</span>
+</span><span id="__span-31-15"><a id="__codelineno-31-15" name="__codelineno-31-15" href="#__codelineno-31-15"></a>
+</span><span id="__span-31-16"><a id="__codelineno-31-16" name="__codelineno-31-16" href="#__codelineno-31-16"></a><span class="k">try</span><span class="w"> </span><span class="p">(</span><span class="n">Dataset</span><span class="w"> </span><span class="n">dataset</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Dataset</span><span class="p">.</span><span class="na">open</span><span class="p">()</span>
+</span><span id="__span-31-17"><a id="__codelineno-31-17" name="__codelineno-31-17" href="#__codelineno-31-17"></a><span class="w">        </span><span class="p">.</span><span class="na">uri</span><span class="p">(</span><span class="s">"goosefs://10.0.0.1:9200/data/my-dataset.lance"</span><span class="p">)</span>
+</span><span id="__span-31-18"><a id="__codelineno-31-18" name="__codelineno-31-18" href="#__codelineno-31-18"></a><span class="w">        </span><span class="p">.</span><span class="na">readOptions</span><span class="p">(</span><span class="n">options</span><span class="p">)</span>
+</span><span id="__span-31-19"><a id="__codelineno-31-19" name="__codelineno-31-19" href="#__codelineno-31-19"></a><span class="w">        </span><span class="p">.</span><span class="na">build</span><span class="p">())</span><span class="w"> </span><span class="p">{</span>
+</span><span id="__span-31-20"><a id="__codelineno-31-20" name="__codelineno-31-20" href="#__codelineno-31-20"></a><span class="w">    </span><span class="c1">// ... use the dataset</span>
+</span><span id="__span-31-21"><a id="__codelineno-31-21" name="__codelineno-31-21" href="#__codelineno-31-21"></a><span class="p">}</span>
 </span></code></pre></div>
 <p>For writes, the same <code>storageOptions(...)</code> setter is available on
 <code>WriteDatasetBuilder</code> and <code>WriteFragmentBuilder</code>.</p>
@@ -1209,8 +1343,8 @@ Environment variables keep the <code>GOOSEFS_*</code> form.</p>
 flags. They require a reachable GooseFS cluster (configured via the
 <code>GOOSEFS_MASTER_ADDR</code> and <code>GOOSEFS_AUTH_TYPE</code> environment variables) and
 can be run with:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>lance-io<span class="w"> </span>--features<span class="w"> </span><span class="s2">"goosefs goosefs-test"</span><span class="w"> </span><span class="se">\</span>
-</span><span id="__span-30-2"><a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a><span class="w">    </span>--test<span class="w"> </span>goosefs_integration<span class="w"> </span>--<span class="w"> </span>--ignored<span class="w"> </span>--nocapture<span class="w"> </span>--test-threads<span class="o">=</span><span class="m">1</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>-p<span class="w"> </span>lance-io<span class="w"> </span>--features<span class="w"> </span><span class="s2">"goosefs goosefs-test"</span><span class="w"> </span><span class="se">\</span>
+</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a><span class="w">    </span>--test<span class="w"> </span>goosefs_integration<span class="w"> </span>--<span class="w"> </span>--ignored<span class="w"> </span>--nocapture<span class="w"> </span>--test-threads<span class="o">=</span><span class="m">1</span>
 </span></code></pre></div>
 </div>
 <h3 id="apache-ozone-configuration">Apache Ozone Configuration<a class="headerlink" href="#apache-ozone-configuration" title="Permanent link">&para;</a></h3>
@@ -1223,16 +1357,16 @@ Rust features required.</p>
 <li>A secure Ozone cluster(&gt;= 2.2.0 version) with the S3 Gateway service running (default HTTP port <code>9878</code>, HTTPS port <code>9879</code>).</li>
 <li>
 <p>An Ozone bucket created for Lance datasets, for example:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="c1"># both OBS (flat) and FSO (file-system-optimized) bucket layouts are supported</span>
-</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a>ozone<span class="w"> </span>sh<span class="w"> </span>bucket<span class="w"> </span>create<span class="w"> </span>/s3v/lance
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="c1"># both OBS (flat) and FSO (file-system-optimized) bucket layouts are supported</span>
+</span><span id="__span-33-2"><a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a>ozone<span class="w"> </span>sh<span class="w"> </span>bucket<span class="w"> </span>create<span class="w"> </span>/s3v/lance
 </span></code></pre></div>
 </li>
 <li>
 <p>Credential based on your kerberos keytab via:</p>
-<div class="language-bash highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a>kinit<span class="w"> </span>-kt<span class="w"> </span>/etc/security/keytabs/&lt;user&gt;.keytab<span class="w"> </span>&lt;user&gt;@YOUR.REALM
-</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a>ozone<span class="w"> </span>s3<span class="w"> </span>getsecret
-</span><span id="__span-32-3"><a id="__codelineno-32-3" name="__codelineno-32-3" href="#__codelineno-32-3"></a><span class="c1"># → awsAccessKey=&lt;user&gt;@YOUR.REALM</span>
-</span><span id="__span-32-4"><a id="__codelineno-32-4" name="__codelineno-32-4" href="#__codelineno-32-4"></a><span class="c1">#   awsSecret=&lt;long‑hex‑string&gt;</span>
+<div class="language-bash highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a>kinit<span class="w"> </span>-kt<span class="w"> </span>/etc/security/keytabs/&lt;user&gt;.keytab<span class="w"> </span>&lt;user&gt;@YOUR.REALM
+</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a>ozone<span class="w"> </span>s3<span class="w"> </span>getsecret
+</span><span id="__span-34-3"><a id="__codelineno-34-3" name="__codelineno-34-3" href="#__codelineno-34-3"></a><span class="c1"># → awsAccessKey=&lt;user&gt;@YOUR.REALM</span>
+</span><span id="__span-34-4"><a id="__codelineno-34-4" name="__codelineno-34-4" href="#__codelineno-34-4"></a><span class="c1">#   awsSecret=&lt;long‑hex‑string&gt;</span>
 </span></code></pre></div>
 </li>
 </ol>
@@ -1245,37 +1379,37 @@ only handles path-style requests (<code>http://host:port/bucket/key</code>), so 
 (<code>http://bucket.host:port/key</code>) is also supported when the gateway is
 configured with <code>ozone.s3g.domain.name</code>; in that case you can omit this
 option or set it to <code>true</code>.</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
-</span><span id="__span-33-2"><a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a>
-</span><span id="__span-33-3"><a id="__codelineno-33-3" name="__codelineno-33-3" href="#__codelineno-33-3"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
-</span><span id="__span-33-4"><a id="__codelineno-33-4" name="__codelineno-33-4" href="#__codelineno-33-4"></a>    <span class="s2">"s3://lance/path/to/dataset.lance"</span><span class="p">,</span>
-</span><span id="__span-33-5"><a id="__codelineno-33-5" name="__codelineno-33-5" href="#__codelineno-33-5"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-33-6"><a id="__codelineno-33-6" name="__codelineno-33-6" href="#__codelineno-33-6"></a>        <span class="s2">"endpoint"</span><span class="p">:</span> <span class="s2">"http://ozone-s3g-host:9878"</span><span class="p">,</span>
-</span><span id="__span-33-7"><a id="__codelineno-33-7" name="__codelineno-33-7" href="#__codelineno-33-7"></a>        <span class="s2">"region"</span><span class="p">:</span> <span class="s2">"us-east-1"</span><span class="p">,</span>               <span class="c1"># any non-empty string</span>
-</span><span id="__span-33-8"><a id="__codelineno-33-8" name="__codelineno-33-8" href="#__codelineno-33-8"></a>        <span class="s2">"access_key_id"</span><span class="p">:</span> <span class="s2">"&lt;ozone-access-key&gt;"</span><span class="p">,</span>
-</span><span id="__span-33-9"><a id="__codelineno-33-9" name="__codelineno-33-9" href="#__codelineno-33-9"></a>        <span class="s2">"secret_access_key"</span><span class="p">:</span> <span class="s2">"&lt;ozone-secret-key&gt;"</span><span class="p">,</span>
-</span><span id="__span-33-10"><a id="__codelineno-33-10" name="__codelineno-33-10" href="#__codelineno-33-10"></a>        <span class="s2">"virtual_hosted_style_request"</span><span class="p">:</span> <span class="s2">"false"</span><span class="p">,</span>
-</span><span id="__span-33-11"><a id="__codelineno-33-11" name="__codelineno-33-11" href="#__codelineno-33-11"></a>        <span class="s2">"allow_http"</span><span class="p">:</span> <span class="s2">"true"</span><span class="p">,</span>                <span class="c1"># omit when TLS is enabled</span>
-</span><span id="__span-33-12"><a id="__codelineno-33-12" name="__codelineno-33-12" href="#__codelineno-33-12"></a>    <span class="p">},</span>
-</span><span id="__span-33-13"><a id="__codelineno-33-13" name="__codelineno-33-13" href="#__codelineno-33-13"></a><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
+</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a>
+</span><span id="__span-35-3"><a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">dataset</span><span class="p">(</span>
+</span><span id="__span-35-4"><a id="__codelineno-35-4" name="__codelineno-35-4" href="#__codelineno-35-4"></a>    <span class="s2">"s3://lance/path/to/dataset.lance"</span><span class="p">,</span>
+</span><span id="__span-35-5"><a id="__codelineno-35-5" name="__codelineno-35-5" href="#__codelineno-35-5"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-35-6"><a id="__codelineno-35-6" name="__codelineno-35-6" href="#__codelineno-35-6"></a>        <span class="s2">"endpoint"</span><span class="p">:</span> <span class="s2">"http://ozone-s3g-host:9878"</span><span class="p">,</span>
+</span><span id="__span-35-7"><a id="__codelineno-35-7" name="__codelineno-35-7" href="#__codelineno-35-7"></a>        <span class="s2">"region"</span><span class="p">:</span> <span class="s2">"us-east-1"</span><span class="p">,</span>               <span class="c1"># any non-empty string</span>
+</span><span id="__span-35-8"><a id="__codelineno-35-8" name="__codelineno-35-8" href="#__codelineno-35-8"></a>        <span class="s2">"access_key_id"</span><span class="p">:</span> <span class="s2">"&lt;ozone-access-key&gt;"</span><span class="p">,</span>
+</span><span id="__span-35-9"><a id="__codelineno-35-9" name="__codelineno-35-9" href="#__codelineno-35-9"></a>        <span class="s2">"secret_access_key"</span><span class="p">:</span> <span class="s2">"&lt;ozone-secret-key&gt;"</span><span class="p">,</span>
+</span><span id="__span-35-10"><a id="__codelineno-35-10" name="__codelineno-35-10" href="#__codelineno-35-10"></a>        <span class="s2">"virtual_hosted_style_request"</span><span class="p">:</span> <span class="s2">"false"</span><span class="p">,</span>
+</span><span id="__span-35-11"><a id="__codelineno-35-11" name="__codelineno-35-11" href="#__codelineno-35-11"></a>        <span class="s2">"allow_http"</span><span class="p">:</span> <span class="s2">"true"</span><span class="p">,</span>                <span class="c1"># omit when TLS is enabled</span>
+</span><span id="__span-35-12"><a id="__codelineno-35-12" name="__codelineno-35-12" href="#__codelineno-35-12"></a>    <span class="p">},</span>
+</span><span id="__span-35-13"><a id="__codelineno-35-13" name="__codelineno-35-13" href="#__codelineno-35-13"></a><span class="p">)</span>
 </span></code></pre></div>
 <p>When writing a new dataset:</p>
-<div class="language-python highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
-</span><span id="__span-34-2"><a id="__codelineno-34-2" name="__codelineno-34-2" href="#__codelineno-34-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">pyarrow</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pa</span>
-</span><span id="__span-34-3"><a id="__codelineno-34-3" name="__codelineno-34-3" href="#__codelineno-34-3"></a>
-</span><span id="__span-34-4"><a id="__codelineno-34-4" name="__codelineno-34-4" href="#__codelineno-34-4"></a><span class="n">table</span> <span class="o">=</span> <span class="n">pa</span><span class="o">.</span><span class="n">table</span><span class="p">({</span><span class="s2">"id"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="s2">"value"</span><span class="p">:</span> <span class="p">[[</span><span class="mf">0.1</span><span class="p">,</span> <span class="mf">0.2</span><span class="p">],</span> <span class="p">[</span><span class="mf">0.3</span><span class="p">,</span> <span class="mf">0.4</span><span class="p">],</span> <span class="p">[</span><span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.6</span><span class="p">]]})</span>
-</span><span id="__span-34-5"><a id="__codelineno-34-5" name="__codelineno-34-5" href="#__codelineno-34-5"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">write_dataset</span><span class="p">(</span>
-</span><span id="__span-34-6"><a id="__codelineno-34-6" name="__codelineno-34-6" href="#__codelineno-34-6"></a>    <span class="n">table</span><span class="p">,</span>
-</span><span id="__span-34-7"><a id="__codelineno-34-7" name="__codelineno-34-7" href="#__codelineno-34-7"></a>    <span class="s2">"s3://lance/path/to/dataset.lance"</span><span class="p">,</span>
-</span><span id="__span-34-8"><a id="__codelineno-34-8" name="__codelineno-34-8" href="#__codelineno-34-8"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
-</span><span id="__span-34-9"><a id="__codelineno-34-9" name="__codelineno-34-9" href="#__codelineno-34-9"></a>        <span class="s2">"endpoint"</span><span class="p">:</span> <span class="s2">"http://ozone-s3g-host:9878"</span><span class="p">,</span>
-</span><span id="__span-34-10"><a id="__codelineno-34-10" name="__codelineno-34-10" href="#__codelineno-34-10"></a>        <span class="s2">"region"</span><span class="p">:</span> <span class="s2">"us-east-1"</span><span class="p">,</span>
-</span><span id="__span-34-11"><a id="__codelineno-34-11" name="__codelineno-34-11" href="#__codelineno-34-11"></a>        <span class="s2">"access_key_id"</span><span class="p">:</span> <span class="s2">"&lt;ozone-access-key&gt;"</span><span class="p">,</span>
-</span><span id="__span-34-12"><a id="__codelineno-34-12" name="__codelineno-34-12" href="#__codelineno-34-12"></a>        <span class="s2">"secret_access_key"</span><span class="p">:</span> <span class="s2">"&lt;ozone-secret-key&gt;"</span><span class="p">,</span>
-</span><span id="__span-34-13"><a id="__codelineno-34-13" name="__codelineno-34-13" href="#__codelineno-34-13"></a>        <span class="s2">"virtual_hosted_style_request"</span><span class="p">:</span> <span class="s2">"false"</span><span class="p">,</span>
-</span><span id="__span-34-14"><a id="__codelineno-34-14" name="__codelineno-34-14" href="#__codelineno-34-14"></a>        <span class="s2">"allow_http"</span><span class="p">:</span> <span class="s2">"true"</span><span class="p">,</span>
-</span><span id="__span-34-15"><a id="__codelineno-34-15" name="__codelineno-34-15" href="#__codelineno-34-15"></a>    <span class="p">},</span>
-</span><span id="__span-34-16"><a id="__codelineno-34-16" name="__codelineno-34-16" href="#__codelineno-34-16"></a><span class="p">)</span>
+<div class="language-python highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a><span class="kn">import</span><span class="w"> </span><span class="nn">lance</span>
+</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a><span class="kn">import</span><span class="w"> </span><span class="nn">pyarrow</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">pa</span>
+</span><span id="__span-36-3"><a id="__codelineno-36-3" name="__codelineno-36-3" href="#__codelineno-36-3"></a>
+</span><span id="__span-36-4"><a id="__codelineno-36-4" name="__codelineno-36-4" href="#__codelineno-36-4"></a><span class="n">table</span> <span class="o">=</span> <span class="n">pa</span><span class="o">.</span><span class="n">table</span><span class="p">({</span><span class="s2">"id"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="mi">3</span><span class="p">],</span> <span class="s2">"value"</span><span class="p">:</span> <span class="p">[[</span><span class="mf">0.1</span><span class="p">,</span> <span class="mf">0.2</span><span class="p">],</span> <span class="p">[</span><span class="mf">0.3</span><span class="p">,</span> <span class="mf">0.4</span><span class="p">],</span> <span class="p">[</span><span class="mf">0.5</span><span class="p">,</span> <span class="mf">0.6</span><span class="p">]]})</span>
+</span><span id="__span-36-5"><a id="__codelineno-36-5" name="__codelineno-36-5" href="#__codelineno-36-5"></a><span class="n">ds</span> <span class="o">=</span> <span class="n">lance</span><span class="o">.</span><span class="n">write_dataset</span><span class="p">(</span>
+</span><span id="__span-36-6"><a id="__codelineno-36-6" name="__codelineno-36-6" href="#__codelineno-36-6"></a>    <span class="n">table</span><span class="p">,</span>
+</span><span id="__span-36-7"><a id="__codelineno-36-7" name="__codelineno-36-7" href="#__codelineno-36-7"></a>    <span class="s2">"s3://lance/path/to/dataset.lance"</span><span class="p">,</span>
+</span><span id="__span-36-8"><a id="__codelineno-36-8" name="__codelineno-36-8" href="#__codelineno-36-8"></a>    <span class="n">storage_options</span><span class="o">=</span><span class="p">{</span>
+</span><span id="__span-36-9"><a id="__codelineno-36-9" name="__codelineno-36-9" href="#__codelineno-36-9"></a>        <span class="s2">"endpoint"</span><span class="p">:</span> <span class="s2">"http://ozone-s3g-host:9878"</span><span class="p">,</span>
+</span><span id="__span-36-10"><a id="__codelineno-36-10" name="__codelineno-36-10" href="#__codelineno-36-10"></a>        <span class="s2">"region"</span><span class="p">:</span> <span class="s2">"us-east-1"</span><span class="p">,</span>
+</span><span id="__span-36-11"><a id="__codelineno-36-11" name="__codelineno-36-11" href="#__codelineno-36-11"></a>        <span class="s2">"access_key_id"</span><span class="p">:</span> <span class="s2">"&lt;ozone-access-key&gt;"</span><span class="p">,</span>
+</span><span id="__span-36-12"><a id="__codelineno-36-12" name="__codelineno-36-12" href="#__codelineno-36-12"></a>        <span class="s2">"secret_access_key"</span><span class="p">:</span> <span class="s2">"&lt;ozone-secret-key&gt;"</span><span class="p">,</span>
+</span><span id="__span-36-13"><a id="__codelineno-36-13" name="__codelineno-36-13" href="#__codelineno-36-13"></a>        <span class="s2">"virtual_hosted_style_request"</span><span class="p">:</span> <span class="s2">"false"</span><span class="p">,</span>
+</span><span id="__span-36-14"><a id="__codelineno-36-14" name="__codelineno-36-14" href="#__codelineno-36-14"></a>        <span class="s2">"allow_http"</span><span class="p">:</span> <span class="s2">"true"</span><span class="p">,</span>
+</span><span id="__span-36-15"><a id="__codelineno-36-15" name="__codelineno-36-15" href="#__codelineno-36-15"></a>    <span class="p">},</span>
+</span><span id="__span-36-16"><a id="__codelineno-36-16" name="__codelineno-36-16" href="#__codelineno-36-16"></a><span class="p">)</span>
 </span></code></pre></div>
 <table>
 <thead>
@@ -1328,6 +1462,8 @@ option or set it to <code>true</code>.</p>
     <aside class="ld-toc" aria-label="On this page">
       <div class="ld-toc__label">On this page</div>
       <a class="ld-toc__h2" href="#general-configuration">General Configuration</a>
+      <a class="ld-toc__h3" href="#local-tag-coordination">Local tag coordination</a>
+      <a class="ld-toc__h3" href="#concurrent-local-dataset-creation">Concurrent local dataset creation</a>
       <a class="ld-toc__h3" href="#local-filesystem-durability">Local filesystem durability</a>
       <a class="ld-toc__h3" href="#bulk-copy-strategy">Bulk copy strategy</a>
       <a class="ld-toc__h2" href="#per-base-configuration">Per-Base Configuration</a>
@@ -1337,6 +1473,8 @@ option or set it to <code>true</code>.</p>
       <a class="ld-toc__h3" href="#s3-express-directory-bucket">S3 Express (Directory Bucket)</a>
       <a class="ld-toc__h2" href="#google-cloud-storage-configuration">Google Cloud Storage Configuration</a>
       <a class="ld-toc__h2" href="#azure-blob-storage-configuration">Azure Blob Storage Configuration</a>
+      <a class="ld-toc__h3" href="#dataset-uris">Dataset URIs</a>
+      <a class="ld-toc__h3" href="#credentials-and-storage-options">Credentials and storage options</a>
       <a class="ld-toc__h2" href="#alicloud-object-storage-service-configuration">AliCloud Object Storage Service Configuration</a>
       <a class="ld-toc__h2" href="#volcengine-tos-configuration">Volcengine TOS Configuration</a>
       <a class="ld-toc__h2" href="#tencent-cloud-cos-configuration">Tencent Cloud COS Configuration</a>

@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/integrations/spark/operations/ddl/optimize/">
+
 <link rel="icon" href="../../../../../logo/logo.png">
 <link rel="stylesheet" href="../../../../../assets/tokens.css">
 <link rel="stylesheet" href="../../../../../assets/site.css">
@@ -321,6 +322,17 @@
     <a href="../../../../trino/operations/dql/select/">SELECT</a>
       </div>
     </details>
+        
+    <details class="ld-sidenav__sub">
+      <summary class="ld-sidenav__sub-toggle">
+        <span>Procedures</span>
+        <svg class="ld-sidenav__chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+      </summary>
+      <div class="ld-sidenav__sub-items">
+        
+    <a href="../../../../trino/operations/procedures/vacuum/">VACUUM</a>
+      </div>
+    </details>
       </div>
     </details>
   </div>
@@ -341,6 +353,10 @@
     <a href="../../../../context/guide/rollouts/">Rollouts (RolloutDB)</a>
         
     <a href="../../../../context/guide/storage/">Storage backends</a>
+        
+    <a href="../../../../context/guide/sql/">SQL queries</a>
+        
+    <a href="../../../../context/guide/sql-tpch/">TPC-H benchmark</a>
         
     <a href="../../../../context/guide/development/">Development</a>
       </div>
@@ -375,6 +391,12 @@
     <a href="../../../../context/design/auto-dream/">Auto-dream</a>
         
     <a href="../../../../context/design/using-datagen-store/">Using the datagen store</a>
+        
+    <a href="../../../../context/design/sql-owner-recovery/">SQL query owner recovery</a>
+        
+    <a href="../../../../context/design/sql-stage-cache/">SQL stage cache</a>
+        
+    <a href="../../../../context/design/sql-result-spool/">SQL result spool</a>
       </div>
     </details>
   </div>
@@ -519,12 +541,44 @@
 <td>Whether to defer index remapping</td>
 </tr>
 <tr>
+<td><code>compaction_mode</code></td>
+<td>String</td>
+<td>How data is rewritten: <code>'reencode'</code> (default) decodes and re-encodes; <code>'try_binary_copy'</code> copies encoded pages of compatible fragments as-is and falls back to <code>'reencode'</code> otherwise; <code>'force_binary_copy'</code> fails if fragments are not compatible</td>
+</tr>
+<tr>
+<td><code>binary_copy_read_batch_bytes</code></td>
+<td>Long</td>
+<td>Read batch size in bytes used by binary-copy compaction</td>
+</tr>
+<tr>
 <td><code>max_source_fragments</code></td>
 <td>Long</td>
-<td>Maximum number of source fragments to compact in a single task</td>
+<td>Maximum number of source fragments to compact in a single run (see <a href="#incremental-compaction">Incremental Compaction</a>)</td>
+</tr>
+<tr>
+<td><code>max_source_rows</code></td>
+<td>Long</td>
+<td>Maximum number of live source rows to compact in a single run (see <a href="#incremental-compaction">Incremental Compaction</a>)</td>
+</tr>
+<tr>
+<td><code>max_source_bytes</code></td>
+<td>Long</td>
+<td>Maximum number of source bytes (data and overlay files) to compact in a single run (see <a href="#incremental-compaction">Incremental Compaction</a>)</td>
+</tr>
+<tr>
+<td><code>excluded_fragment_ids</code></td>
+<td>String</td>
+<td>Comma-separated fragment IDs to leave untouched, e.g. <code>'1,2,3'</code>. Excluded fragments act as boundaries: fragments on either side are never merged together</td>
+</tr>
+<tr>
+<td><code>data_storage_version</code></td>
+<td>String</td>
+<td>Data file format version of the rewritten files, e.g. <code>'stable'</code>, <code>'next'</code> or an exact version. Accepted values and what <code>'stable'</code> and <code>'next'</code> resolve to are defined by the Lance release in use. The table's default write version is unchanged. Defaults to <code>lance.compaction.data_storage_version</code> when configured, otherwise the table's version</td>
 </tr>
 </tbody>
 </table>
+<h3 id="incremental-compaction">Incremental Compaction<a class="headerlink" href="#incremental-compaction" title="Permanent link">&para;</a></h3>
+<p><code>max_source_fragments</code>, <code>max_source_rows</code> and <code>max_source_bytes</code> bound how much data one <code>OPTIMIZE</code> run rewrites, so a large table can be compacted incrementally over several runs. Compaction tasks are included oldest first until adding the next task would exceed any configured limit; the remaining fragments are left for a later run. Each limit must be greater than 0 and is unlimited when unset.</p>
 <h3 id="examples">Examples<a class="headerlink" href="#examples" title="Permanent link">&para;</a></h3>
 <p>Optimize with a specific target rows per fragment:</p>
 <div class="tabbed-set tabbed-alternate" data-tabs="2:1"><input checked="checked" id="__tabbed_2_1" name="__tabbed_2" type="radio" /><div class="tabbed-labels"><label for="__tabbed_2_1">SQL</label></div>
@@ -545,6 +599,42 @@
 </span><span id="__span-2-4"><a id="__codelineno-2-4" name="__codelineno-2-4" href="#__codelineno-2-4"></a><span class="w">    </span><span class="n">materialize_deletions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">TRUE</span><span class="p">,</span>
 </span><span id="__span-2-5"><a id="__codelineno-2-5" name="__codelineno-2-5" href="#__codelineno-2-5"></a><span class="w">    </span><span class="n">num_threads</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span>
 </span><span id="__span-2-6"><a id="__codelineno-2-6" name="__codelineno-2-6" href="#__codelineno-2-6"></a><span class="p">);</span>
+</span></code></pre></div>
+</div>
+</div>
+</div>
+<p>Compact using binary copy where fragments are compatible, which skips decoding and re-encoding:</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="4:1"><input checked="checked" id="__tabbed_4_1" name="__tabbed_4" type="radio" /><div class="tabbed-labels"><label for="__tabbed_4_1">SQL</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-3-1"><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="n">lance</span><span class="p">.</span><span class="n">db</span><span class="p">.</span><span class="n">users</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="n">compaction_mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'try_binary_copy'</span><span class="p">);</span>
+</span></code></pre></div>
+</div>
+</div>
+</div>
+<p>Compact incrementally, rewriting at most about one million rows per run:</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="5:1"><input checked="checked" id="__tabbed_5_1" name="__tabbed_5" type="radio" /><div class="tabbed-labels"><label for="__tabbed_5_1">SQL</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-4-1"><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="n">lance</span><span class="p">.</span><span class="n">db</span><span class="p">.</span><span class="n">users</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="n">max_source_rows</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1000000</span><span class="p">);</span>
+</span></code></pre></div>
+</div>
+</div>
+</div>
+<p>Compact while leaving specific fragments untouched:</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="6:1"><input checked="checked" id="__tabbed_6_1" name="__tabbed_6" type="radio" /><div class="tabbed-labels"><label for="__tabbed_6_1">SQL</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-5-1"><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="n">lance</span><span class="p">.</span><span class="n">db</span><span class="p">.</span><span class="n">users</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="n">excluded_fragment_ids</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'3,7'</span><span class="p">);</span>
+</span></code></pre></div>
+</div>
+</div>
+</div>
+<p>Rewrite compacted fragments with the current stable data file format:</p>
+<div class="tabbed-set tabbed-alternate" data-tabs="7:1"><input checked="checked" id="__tabbed_7_1" name="__tabbed_7" type="radio" /><div class="tabbed-labels"><label for="__tabbed_7_1">SQL</label></div>
+<div class="tabbed-content">
+<div class="tabbed-block">
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-6-1"><a id="__codelineno-6-1" name="__codelineno-6-1" href="#__codelineno-6-1"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="n">lance</span><span class="p">.</span><span class="n">db</span><span class="p">.</span><span class="n">users</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="n">data_storage_version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'stable'</span><span class="p">);</span>
 </span></code></pre></div>
 </div>
 </div>
@@ -618,6 +708,7 @@
       <a class="ld-toc__h2" href="#overview">Overview</a>
       <a class="ld-toc__h2" href="#basic-usage">Basic Usage</a>
       <a class="ld-toc__h2" href="#options">Options</a>
+      <a class="ld-toc__h3" href="#incremental-compaction">Incremental Compaction</a>
       <a class="ld-toc__h3" href="#examples">Examples</a>
       <a class="ld-toc__h2" href="#output">Output</a>
       <a class="ld-toc__h2" href="#when-to-optimize">When to Optimize</a>

@@ -10,6 +10,7 @@
 <meta name="description" content="Documentation for Lance, an open lakehouse format for Multimodal AI">
 
 <link rel="canonical" href="https://lance.org/integrations/duckdb/sql/">
+
 <link rel="icon" href="../../../logo/logo.png">
 <link rel="stylesheet" href="../../../assets/tokens.css">
 <link rel="stylesheet" href="../../../assets/site.css">
@@ -321,6 +322,17 @@
     <a href="../../trino/operations/dql/select/">SELECT</a>
       </div>
     </details>
+        
+    <details class="ld-sidenav__sub">
+      <summary class="ld-sidenav__sub-toggle">
+        <span>Procedures</span>
+        <svg class="ld-sidenav__chevron" viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>
+      </summary>
+      <div class="ld-sidenav__sub-items">
+        
+    <a href="../../trino/operations/procedures/vacuum/">VACUUM</a>
+      </div>
+    </details>
       </div>
     </details>
   </div>
@@ -341,6 +353,10 @@
     <a href="../../context/guide/rollouts/">Rollouts (RolloutDB)</a>
         
     <a href="../../context/guide/storage/">Storage backends</a>
+        
+    <a href="../../context/guide/sql/">SQL queries</a>
+        
+    <a href="../../context/guide/sql-tpch/">TPC-H benchmark</a>
         
     <a href="../../context/guide/development/">Development</a>
       </div>
@@ -375,6 +391,12 @@
     <a href="../../context/design/auto-dream/">Auto-dream</a>
         
     <a href="../../context/design/using-datagen-store/">Using the datagen store</a>
+        
+    <a href="../../context/design/sql-owner-recovery/">SQL query owner recovery</a>
+        
+    <a href="../../context/design/sql-stage-cache/">SQL stage cache</a>
+        
+    <a href="../../context/design/sql-result-spool/">SQL result spool</a>
       </div>
     </details>
   </div>
@@ -497,33 +519,49 @@ and are read only when named:</p>
 </span><span id="__span-3-3"><a id="__codelineno-3-3" name="__codelineno-3-3" href="#__codelineno-3-3"></a><span class="k">WHERE</span><span class="w"> </span><span class="n">_row_last_updated_at_version</span><span class="w"> </span><span class="o">&gt;</span><span class="w"> </span><span class="mi">12</span><span class="p">;</span>
 </span></code></pre></div>
 <p>Predicates on these columns are evaluated by DuckDB after the scan; they are not pushed to Lance. They
-are available when scanning a dataset path, including the <code>&lt;name&gt;.lance</code> directory of a table in an
-attached directory namespace, but not on a name bound through <code>ATTACH</code> (<code>_rowid</code> is also path-only;
-<code>rowid</code> is the attached-table equivalent) or on tables read through a REST namespace <code>query_table</code>
-endpoint.</p>
+are available when scanning a dataset path (including the <code>&lt;name&gt;.lance</code> directory of a table in an
+attached directory namespace) as well as on attached namespace tables (<code>rowid</code> remains available as
+the signed 64-bit DuckDB equivalent). On tables read through a REST namespace <code>query_table</code>
+endpoint, <code>_rowid</code> is available while the row address and lineage columns (<code>_rowaddr</code>,
+<code>_row_created_at_version</code>, <code>_row_last_updated_at_version</code>) are not.</p>
 <h3 id="aggregate-memory">Aggregate memory<a class="headerlink" href="#aggregate-memory" title="Permanent link">&para;</a></h3>
-<p>Pushed aggregates account their tracked intermediate state in DuckDB's shared
-<code>memory_limit</code> budget and use the connection's <code>operator_memory_limit</code> at
-execution time, including prepared statements. Reservations appear under
-<code>EXTENSION</code> in <code>duckdb_memory()</code>.</p>
-<p>Pushed aggregates fail with a memory error when admission fails; they do not
-spill to disk. Scan batches and Lance caches are outside this accounting, so
-these settings are not a limit on total process memory.</p>
+<p>A pushed aggregate runs in two phases. Lance aggregates the rows of each scan
+partition, and DuckDB's own aggregate combines those partial results per group
+(it appears as a <code>HASH_GROUP_BY</code> above the Lance exec scan in <code>EXPLAIN</code>).
+DuckDB's aggregate holds the groups, so they stay within <code>memory_limit</code> and
+spill to <code>temp_directory</code> as in any DuckDB aggregate, following
+<code>max_temp_directory_size</code>.</p>
+<p>Lance's phase does not spill. Its state is charged to DuckDB's shared
+<code>memory_limit</code> budget and limited by the connection's <code>operator_memory_limit</code>
+at execution time, including prepared statements; reservations appear under
+<code>EXTENSION</code> in <code>duckdb_memory()</code>. Its grouped state may use at most 1/16 of
+<code>memory_limit</code> (the share DuckDB guarantees each operator), leaving the rest
+to DuckDB's aggregate; when a reservation is refused, Lance hands the groups it
+holds to DuckDB early. When most rows form their own group it stops grouping
+and passes rows through. State Lance cannot hand back early, such as an
+ungrouped <code>MIN</code> holding one large value, is limited by <code>operator_memory_limit</code>
+alone. It runs one partition per DuckDB thread.</p>
+<p>An aggregate whose input a join filters at runtime (DuckDB's join filter
+pushdown) is not pushed: DuckDB runs it with the filter applied.</p>
+<p>Scan batches and Lance caches are outside this accounting, so these settings
+are not a limit on total process memory.</p>
 <h2 id="json-columns">JSON columns<a class="headerlink" href="#json-columns" title="Permanent link">&para;</a></h2>
 <p>Lance JSON extension fields scan as JSON text with SQL type <code>VARCHAR</code>, including
 JSON fields nested in structs or lists. SQL predicates and aggregates use that
 text representation. Search predicates on JSON columns require
 <code>prefilter := false</code> when they cannot be pushed to Lance; they then filter the
 top-k results.</p>
-<p><code>INSERT</code> and <code>MERGE INSERT</code> do not support tables containing JSON columns.
-<code>UPDATE</code> and <code>MERGE UPDATE</code> can change other columns, but cannot assign a
-JSON-containing column. <code>DELETE</code> remains supported. JSON columns can be renamed
-or dropped, but <code>ALTER COLUMN ... TYPE</code> rejects a JSON source. To populate a
-derived text column, add the column and then use a separate <code>UPDATE</code> statement.</p>
-<p><code>COPY</code> creates datasets with its input Arrow types. To create or append native JSON, use DuckDB
-<code>JSON</code> input values with <code>arrow_lossless_conversion = true</code>. Appending ordinary
-<code>VARCHAR</code> or bytes to an existing JSON field fails Lance's schema check.
-Overwrite mode can replace the dataset schema.</p>
+<p>The same <code>VARCHAR</code> text representation is used for writes: <code>INSERT</code>, <code>UPDATE</code>,
+<code>MERGE UPDATE</code>, <code>MERGE INSERT</code> and <code>DELETE</code> all support tables with JSON
+columns. Text assigned to a JSON column must be valid JSON; Lance encodes it as
+JSONB. SQL <code>NULL</code> reads back as <code>NULL</code>, while the text <code>'null'</code> is the JSON
+null value. Invalid text (including bytes cast to <code>VARCHAR</code>) fails Lance's JSON
+encoding check and leaves the dataset unchanged. JSON columns can be renamed or
+dropped, but <code>ALTER COLUMN ... TYPE</code> rejects a JSON source.</p>
+<p><code>COPY</code> creates datasets with its input Arrow types. To create native JSON, use
+DuckDB <code>JSON</code> input values with <code>arrow_lossless_conversion = true</code>. Appending
+<code>VARCHAR</code> text to an existing JSON field encodes it as JSON under the same
+validation. Overwrite mode can replace the dataset schema.</p>
 <h2 id="blob-columns-and-write-inputs">Blob columns and write inputs<a class="headerlink" href="#blob-columns-and-write-inputs" title="Permanent link">&para;</a></h2>
 <p>SQL <code>BLOB</code> columns read and write real bytes. In addition, a write can carry
 an explicit external-reference or managed-ingest description through the
@@ -545,9 +583,11 @@ an explicit external-reference or managed-ingest description through the
   defaults accept constant-foldable bytes and <code>NULL</code>; URI inputs are a
   DML value contract and are rejected as stored defaults, and non-foldable
   expressions such as column references or volatile functions fail with an
-  explicit error. The stored <code>duckdb_default_expr</code> metadata is persisted by a
-  separate best-effort commit after the schema evolution; this does not create
-  a new atomic DDL guarantee.</li>
+  explicit error. The stored <code>duckdb_default_expr</code> metadata is attached to the
+  Arrow field before the native schema change, so the new column and its default
+  appear in one publication; <code>CREATE TABLE ... DEFAULT</code> does the same in the
+  initial writer commit. No version exposes the column without its default and
+  a metadata-write failure cannot leave a schema change half persisted.</li>
 <li>Datasets written with an older file version keep their existing binary
   encoding.</li>
 <li>Existing plain binary and legacy Blob columns keep their encoding. They
@@ -638,8 +678,9 @@ Each top-level value keeps its own mode, including values selected by <code>CASE
 </span></code></pre></div>
 <p>Ingest is materialized with a per-batch budget derived from DuckDB's
 <code>memory_limit</code> (<code>memory_limit / 8</code>, shared by all blob columns and all ingest
-rows of one batch). An object or range larger than that budget fails with an
-explicit error; use <code>lance_blob_ref</code> for large external objects or raise
+rows of one batch). Writes split the input into consecutive batches of complete
+rows that fit the budget. If the ingest sources in a single row exceed it, the
+statement fails. Use <code>lance_blob_ref</code> for large external objects or raise
 <code>memory_limit</code>. The budget bounds one batch conversion, not the total query
 or process RSS: buffered batches and downstream operators can hold additional
 memory.</p>
@@ -731,8 +772,9 @@ nested blob columns.</p>
 - <code>uri</code> (VARCHAR): Dataset root path, object store URI (e.g. <code>s3://...</code>), or an attached Lance table name.
 - <code>vector_column</code> (VARCHAR): Vector column name.
 - <code>query_vector</code>: Non-empty query vector. <code>FLOAT[dim]</code> / <code>DOUBLE[dim]</code> are preferred; <code>FLOAT[]</code> / <code>DOUBLE[]</code> are also accepted and cast to float32. To pass a <code>UTINYINT[]</code> or <code>UTINYINT[dim]</code> query, use a dataset path, an object store URI, or a directory-attached table with an explicit <code>version</code>. Binary vector columns use Hamming distance. On floating-point columns, UINT8 follows the ordinary numeric cast to float32.</p>
+<p>For a multi-vector column such as <code>FLOAT[dim][]</code>, a dataset path or URI also accepts a nested query such as <code>[[1, 0], [0, 1]]::FLOAT[][]</code>. Each inner vector represents one query token and must have the column's dimension. The search returns one row per matching document. For exact cosine MaxSim, set <code>distance_type = 'cosine'</code> and <code>use_index = false</code>. The distance sums each query token's smallest cosine distance to any token in the document. With <code>use_index = true</code>, Lance selects an eligible index. If <code>distance_type</code> is omitted, an indexed query uses the index metric and an exact search uses its native default.</p>
 <p>Named parameters:
-- <code>version</code> (optional): A positive integer in the <code>BIGINT</code> range, for example <code>version = 3</code>. Dataset paths, object store URIs and directory-attached names such as <code>'ns.main.items'</code> support this option. The vector index, output columns, row IDs and distances come from that version. Omit it to search the current version. An unavailable version or a versioned search of a managed REST table raises an error.
+- <code>version</code> (optional): Select a snapshot by positive integer in the <code>BIGINT</code> range, or by a case-sensitive Lance reference such as <code>'tag:release'</code>, <code>'branch:dev'</code> or <code>'branch:dev:3'</code>. Dataset paths, object store URIs and directory-attached names such as <code>'ns.main.items'</code> support this option. The vector index, output columns, row IDs and distances come from that snapshot. A new statement resolves a tag or branch head again. Omit the option to search the current version. An unavailable snapshot or a versioned search of a managed REST table raises an error.
 - <code>k</code> (BIGINT, default <code>10</code>): Number of results to return. Must be &gt; 0.
 - <code>use_index</code> (BOOLEAN, default <code>true</code>): If <code>true</code>, allow ANN index usage when available.
 - <code>nprobs</code> (BIGINT, optional): Number of IVF partitions to probe when using a vector index. Must be &gt; 0. Only affects IVF-based vector indices.
@@ -744,9 +786,9 @@ nested blob columns.</p>
 - <code>filter</code> (VARCHAR, optional): Filter expression for an attached Lance table. An explicit <code>filter</code> and pushed <code>WHERE</code> predicates combine with <code>AND</code>.</p>
 <p>Output:
 - Dataset columns plus <code>_distance</code> (smaller is closer).
-- <code>_rowid</code>, a virtual column as in a table scan: the row id of each hit, equal to the row id a
-  scan of the same dataset version returns (<code>_rowid</code> on a dataset path, <code>rowid</code> on an attached
-  table; the physical row address unless the dataset enables stable row ids). Select or filter it
+- <code>_rowid</code>, a virtual column as in a table scan: the row id of each hit, equal to the <code>_rowid</code> a
+  scan of the same dataset version returns (or <code>rowid</code> as the signed 64-bit DuckDB equivalent;
+  the physical row address unless the dataset enables stable row ids). Select or filter it
   by name; <code>SELECT *</code> leaves it out, so alias it to keep it in written results, for example
   <code>SELECT *, _rowid AS hit_rowid</code>. An explicit <code>version</code> returns row IDs from the selected snapshot.
   Inside a <code>DELETE</code>, an unversioned search of the attached target table reads
@@ -784,7 +826,7 @@ Rebuilding an index creates a new version. A replay of the earlier version still
 - <code>text_column</code> (VARCHAR): Text column name.
 - <code>query</code> (VARCHAR): Query string, or a structured query in the two-argument form.</p>
 <p>Named parameters:
-- <code>version</code> (optional): Search a fixed version of a dataset path, object store URI or directory-attached table, as in <code>lance_vector_search</code>. Both FTS signatures use that version's text columns, index and term statistics to compute <code>_score</code>. Omit it to search the current version. Managed REST tables reject this option.
+- <code>version</code> (optional): Select a numeric version, tag or branch of a dataset path, object store URI or directory-attached table, as in <code>lance_vector_search</code>. Both FTS signatures use that snapshot's text columns, index and term statistics to compute <code>_score</code>. Omit it to search the current version. Managed REST tables reject this option.
 - <code>k</code> (BIGINT, default <code>10</code>): Number of results to return. Must be &gt; 0.
 - <code>prefilter</code> (BOOLEAN, default <code>false</code>): If <code>true</code>, filters are applied before top-k selection.
 - <code>filter</code> (VARCHAR, optional): Filter expression for an attached Lance table.</p>
@@ -835,10 +877,11 @@ Rebuilding an index creates a new version. A replay of the earlier version still
 - <code>uri</code> (VARCHAR): Dataset root path, object store URI (e.g. <code>s3://...</code>), or an attached Lance table name.
 - <code>vector_column</code> (VARCHAR): Vector column name.
 - <code>query_vector</code>: Non-empty query vector. <code>FLOAT[dim]</code> / <code>DOUBLE[dim]</code> are preferred; <code>FLOAT[]</code> / <code>DOUBLE[]</code> are also accepted and cast to float32. To pass a <code>UTINYINT[]</code> or <code>UTINYINT[dim]</code> query, use a dataset path, an object store URI, or a directory-attached table with an explicit <code>version</code>. Binary vector columns use Hamming distance. On floating-point columns, UINT8 follows the ordinary numeric cast to float32.
+- For a multi-vector column such as <code>FLOAT[dim][]</code>, either signature accepts a nested query such as <code>[[1, 0], [0, 1]]::FLOAT[][]</code>. Each query token must have the column's dimension. For exact cosine MaxSim, set <code>distance_type = 'cosine'</code> and <code>use_index = false</code>. With an eligible cosine index, omitting the metric uses that index's cosine distances. Fusion uses the resulting document distance in <code>_distance</code>.
 - <code>text_column</code> (VARCHAR): Text column name.
 - <code>query</code> (VARCHAR): Query string, or a structured query in the four-argument form.</p>
 <p>Named parameters:
-- <code>version</code> (optional): A positive integer selecting a snapshot of a dataset path, object store URI or directory-attached table. Vector and text retrieval, fusion and output rows all use that snapshot. Omit it to search the current version. An unavailable version or a versioned search of a managed REST table raises an error.
+- <code>version</code> (optional): Select a numeric version, tag or branch of a dataset path, object store URI or directory-attached table, as in <code>lance_vector_search</code>. Vector and text retrieval, fusion and output rows all use that snapshot. Omit it to search the current version. An unavailable snapshot or a versioned search of a managed REST table raises an error.
 - <code>k</code> (BIGINT, default <code>10</code>): Number of results to return. Must be &gt; 0.
 - <code>nprobs</code> (BIGINT, optional): Number of IVF partitions to probe when using a vector index. Must be &gt; 0. Only affects IVF-based vector indices.
 - <code>refine_factor</code> (BIGINT, optional): Refine factor for the vector branch. Must be &gt; 0.
@@ -852,6 +895,10 @@ Rebuilding an index creates a new version. A replay of the earlier version still
 - Dataset columns plus <code>_hybrid_score</code> (larger is better), <code>_distance</code>, and <code>_score</code>.
 - <code>_rowid</code>, a virtual column, as for <code>lance_vector_search</code>.
 - Among the candidates, rows that tie on <code>_hybrid_score</code> at the <code>k</code> boundary are ranked by <code>_rowid</code> (smaller first). Ties in the vector or text score at the <code>k * oversample_factor</code> candidate cut are decided by Lance.</p>
+<p><code>EXPLAIN</code> shows the native vector and full-text candidate plans with the
+predicates available at bind time. Use <code>EXPLAIN ANALYZE</code> to see the filters
+DuckDB supplied at execution and each operator's runtime metrics. Both plans
+cover candidate selection before score fusion and the final row fetch.</p>
 <p>Filter semantics:
 - With <code>prefilter=false</code> (the default), DuckDB applies <code>WHERE</code> to the final fused top-k. The result can contain fewer than <code>k</code> rows.
 - With <code>prefilter=true</code>, predicates pushed into the search filter both candidate streams before fusion. A required predicate that cannot be pushed down raises an error. Both modes support dataset paths and attached table names.</p>
@@ -1063,6 +1110,14 @@ source rows match it.</p>
 </span><span id="__span-24-2"><a id="__codelineno-24-2" name="__codelineno-24-2" href="#__codelineno-24-2"></a><span class="k">UPDATE</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">my_table</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="n">s</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">upper</span><span class="p">(</span><span class="n">s</span><span class="p">)</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="w"> </span><span class="n">RETURNING</span><span class="w"> </span><span class="o">*</span><span class="p">;</span>
 </span><span id="__span-24-3"><a id="__codelineno-24-3" name="__codelineno-24-3" href="#__codelineno-24-3"></a><span class="k">DELETE</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">my_table</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">5</span><span class="w"> </span><span class="n">RETURNING</span><span class="w"> </span><span class="n">id</span><span class="p">,</span><span class="w"> </span><span class="n">s</span><span class="p">;</span>
 </span></code></pre></div>
+<p>For <code>DELETE ... RETURNING</code>, ordinary columns and DuckDB's signed <code>rowid</code> are
+supported, including aliases and expressions. References to the unsigned Lance
+virtual columns (<code>_rowid</code>, <code>_rowaddr</code>, <code>_row_created_at_version</code>, and
+<code>_row_last_updated_at_version</code>) are rejected during binding, before deletion.
+This also applies when a macro expansion or lambda capture references one of
+these columns. A physical column named <code>rowid</code> follows normal DuckDB shadowing
+rules. The unsigned virtual columns remain available in table scans and DELETE
+predicates. <code>RETURNING *</code> expands ordinary columns.</p>
 <p>Returned rows have no guaranteed order. They describe the statement's affected
 rows; inside an explicit transaction they do not imply that <code>COMMIT</code> has
 succeeded. The existing <a href="#transactions">transaction restrictions</a> still apply.</p>
@@ -1124,13 +1179,13 @@ write in the transaction fails with a <code>Not implemented Error</code>. The st
 <table>
 <thead>
 <tr>
-<th>Statements on one table in one transaction</th>
+<th>DML statements on one table in one transaction</th>
 <th>Supported</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>INSERT</code> after any write</td>
+<td><code>INSERT</code> after earlier DML</td>
 <td>yes</td>
 </tr>
 <tr>
@@ -1138,7 +1193,7 @@ write in the transaction fails with a <code>Not implemented Error</code>. The st
 <td>yes, if they delete different rows; a shared row still fails <code>COMMIT</code> with a retryable conflict</td>
 </tr>
 <tr>
-<td><code>UPDATE</code> or <code>MERGE</code> after any write</td>
+<td><code>UPDATE</code> or <code>MERGE</code> after earlier DML</td>
 <td>no</td>
 </tr>
 <tr>
@@ -1212,20 +1267,52 @@ a literal default, issue <code>ADD COLUMN ... DEFAULT ...</code> and then
 <p>Notes:
 - <code>ALTER COLUMN ... SET NOT NULL</code> and <code>DROP NOT NULL</code> update Lance nullability metadata.
   <code>SET NOT NULL</code> rejects a column containing NULL values; subsequent writes enforce the constraint.</p>
+<h3 id="table-configuration">Table configuration<a class="headerlink" href="#table-configuration" title="Permanent link">&para;</a></h3>
+<p>Read and update dataset-level configuration entries stored in Lance <code>manifest.config</code>:</p>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="n">ATTACH</span><span class="w"> </span><span class="s1">'path/to/dir'</span><span class="w"> </span><span class="k">AS</span><span class="w"> </span><span class="n">ns</span><span class="w"> </span><span class="p">(</span><span class="k">TYPE</span><span class="w"> </span><span class="n">LANCE</span><span class="p">);</span>
+</span><span id="__span-30-2"><a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a>
+</span><span id="__span-30-3"><a id="__codelineno-30-3" name="__codelineno-30-3" href="#__codelineno-30-3"></a><span class="c1">-- Set or overwrite one or more configuration keys in a single commit.</span>
+</span><span id="__span-30-4"><a id="__codelineno-30-4" name="__codelineno-30-4" href="#__codelineno-30-4"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">my_table</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="p">(</span>
+</span><span id="__span-30-5"><a id="__codelineno-30-5" name="__codelineno-30-5" href="#__codelineno-30-5"></a><span class="w">  </span><span class="s1">'lance.compaction.target_rows_per_fragment'</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1048576</span><span class="p">,</span>
+</span><span id="__span-30-6"><a id="__codelineno-30-6" name="__codelineno-30-6" href="#__codelineno-30-6"></a><span class="w">  </span><span class="s1">'lance.auto_cleanup.interval'</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">20</span>
+</span><span id="__span-30-7"><a id="__codelineno-30-7" name="__codelineno-30-7" href="#__codelineno-30-7"></a><span class="p">);</span>
+</span><span id="__span-30-8"><a id="__codelineno-30-8" name="__codelineno-30-8" href="#__codelineno-30-8"></a>
+</span><span id="__span-30-9"><a id="__codelineno-30-9" name="__codelineno-30-9" href="#__codelineno-30-9"></a><span class="c1">-- Inspect all configured entries (sorted by key).</span>
+</span><span id="__span-30-10"><a id="__codelineno-30-10" name="__codelineno-30-10" href="#__codelineno-30-10"></a><span class="k">SELECT</span><span class="w"> </span><span class="k">key</span><span class="p">,</span><span class="w"> </span><span class="n">value</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">lance_config</span><span class="p">(</span><span class="s1">'ns.main.my_table'</span><span class="p">);</span>
+</span><span id="__span-30-11"><a id="__codelineno-30-11" name="__codelineno-30-11" href="#__codelineno-30-11"></a><span class="k">SELECT</span><span class="w"> </span><span class="k">key</span><span class="p">,</span><span class="w"> </span><span class="n">value</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">lance_config</span><span class="p">(</span><span class="s1">'path/to/dataset.lance'</span><span class="p">);</span>
+</span><span id="__span-30-12"><a id="__codelineno-30-12" name="__codelineno-30-12" href="#__codelineno-30-12"></a>
+</span><span id="__span-30-13"><a id="__codelineno-30-13" name="__codelineno-30-13" href="#__codelineno-30-13"></a><span class="c1">-- Remove specific keys without affecting other entries.</span>
+</span><span id="__span-30-14"><a id="__codelineno-30-14" name="__codelineno-30-14" href="#__codelineno-30-14"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">my_table</span><span class="w"> </span><span class="k">RESET</span><span class="w"> </span><span class="p">(</span>
+</span><span id="__span-30-15"><a id="__codelineno-30-15" name="__codelineno-30-15" href="#__codelineno-30-15"></a><span class="w">  </span><span class="s1">'lance.compaction.target_rows_per_fragment'</span>
+</span><span id="__span-30-16"><a id="__codelineno-30-16" name="__codelineno-30-16" href="#__codelineno-30-16"></a><span class="p">);</span>
+</span><span id="__span-30-17"><a id="__codelineno-30-17" name="__codelineno-30-17" href="#__codelineno-30-17"></a>
+</span><span id="__span-30-18"><a id="__codelineno-30-18" name="__codelineno-30-18" href="#__codelineno-30-18"></a><span class="n">DETACH</span><span class="w"> </span><span class="n">ns</span><span class="p">;</span>
+</span></code></pre></div>
+<p>Notes:
+- <code>ALTER TABLE ... SET (...)</code> and <code>ALTER TABLE ... RESET (...)</code> operate on attached Lance tables and require autocommit.
+- Both statements apply all specified keys in a single atomic Lance commit with merge/delete semantics: keys not listed in the statement remain unchanged.
+- Option values in <code>SET (...)</code> must be constant expressions and are stored as <code>VARCHAR</code>. <code>NULL</code> values are rejected; use <code>RESET (...)</code> to remove a key.
+- <code>SET (...)</code> and <code>RESET (...)</code> pass raw key-value pairs directly to Lance, where values are stored as strings and validation follows Lance's timing. For example, in Lance 15.0.0 a malformed raw <code>lance.auto_cleanup.interval</code> value can commit and fail later when the cleanup hook runs (see <a href="https://github.com/lance-format/lance/issues/11739">lance-format/lance#11739</a>); use <a href="#auto-cleanup-configuration"><code>SET/UNSET AUTO_CLEANUP</code></a> for validated auto-cleanup settings.
+- <code>lance_config</code> is read-only, accepts either a dataset path string literal or an attached Lance table name, and returns <code>(key VARCHAR, value VARCHAR)</code> sorted lexicographically by <code>key</code>.</p>
 <h2 id="index-ddl">Index DDL<a class="headerlink" href="#index-ddl" title="Permanent link">&para;</a></h2>
-<p>The extension supports index DDL targeting a dataset path.</p>
+<p>Index DDL accepts a dataset path or an attached table name. On an attached
+table, an explicit transaction can create one BTREE index or drop one index.
+<code>SHOW INDEXES</code> on the table reflects that change in the writing connection.
+<code>COMMIT</code> publishes the new version and <code>ROLLBACK</code> discards the change.
+Run other writes in a separate transaction. Index DDL on a path takes effect
+immediately.</p>
 <h3 id="create-index"><code>CREATE INDEX</code><a class="headerlink" href="#create-index" title="Permanent link">&para;</a></h3>
 <p>Vector ANN index:</p>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-30-1"><a id="__codelineno-30-1" name="__codelineno-30-1" href="#__codelineno-30-1"></a><span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">vec_idx</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="p">(</span><span class="n">vec</span><span class="p">)</span>
-</span><span id="__span-30-2"><a id="__codelineno-30-2" name="__codelineno-30-2" href="#__codelineno-30-2"></a><span class="k">USING</span><span class="w"> </span><span class="n">IVF_FLAT</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="n">num_partitions</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="n">metric_type</span><span class="o">=</span><span class="s1">'l2'</span><span class="p">);</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">vec_idx</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="p">(</span><span class="n">vec</span><span class="p">)</span>
+</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a><span class="k">USING</span><span class="w"> </span><span class="n">IVF_FLAT</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="n">num_partitions</span><span class="o">=</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="n">metric_type</span><span class="o">=</span><span class="s1">'l2'</span><span class="p">);</span>
 </span></code></pre></div>
 <p>Scalar index:</p>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-31-1"><a id="__codelineno-31-1" name="__codelineno-31-1" href="#__codelineno-31-1"></a><span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">label_idx</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="p">(</span><span class="n">label</span><span class="p">)</span>
-</span><span id="__span-31-2"><a id="__codelineno-31-2" name="__codelineno-31-2" href="#__codelineno-31-2"></a><span class="k">USING</span><span class="w"> </span><span class="n">BTREE</span><span class="p">;</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a><span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">label_idx</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="p">(</span><span class="n">label</span><span class="p">)</span>
+</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a><span class="k">USING</span><span class="w"> </span><span class="n">BTREE</span><span class="p">;</span>
 </span></code></pre></div>
 <p>Full-text index:</p>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-32-1"><a id="__codelineno-32-1" name="__codelineno-32-1" href="#__codelineno-32-1"></a><span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">text_idx</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="p">(</span><span class="nb">text</span><span class="p">)</span>
-</span><span id="__span-32-2"><a id="__codelineno-32-2" name="__codelineno-32-2" href="#__codelineno-32-2"></a><span class="k">USING</span><span class="w"> </span><span class="n">INVERTED</span><span class="p">;</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="k">CREATE</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">text_idx</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="p">(</span><span class="nb">text</span><span class="p">)</span>
+</span><span id="__span-33-2"><a id="__codelineno-33-2" name="__codelineno-33-2" href="#__codelineno-33-2"></a><span class="k">USING</span><span class="w"> </span><span class="n">INVERTED</span><span class="p">;</span>
 </span></code></pre></div>
 <p>Notes:
 - <code>CREATE INDEX</code> currently supports a single column.
@@ -1249,15 +1336,28 @@ a literal default, issue <code>ADD COLUMN ... DEFAULT ...</code> and then
   <code>FLOAT[]</code> / <code>DOUBLE[]</code>, first cast it with <code>ALTER TABLE ... ALTER COLUMN ... TYPE FLOAT[N]</code>
   (or <code>DOUBLE[N]</code>) and then create the index.</p>
 <h3 id="show-indexes"><code>SHOW INDEXES</code><a class="headerlink" href="#show-indexes" title="Permanent link">&para;</a></h3>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-33-1"><a id="__codelineno-33-1" name="__codelineno-33-1" href="#__codelineno-33-1"></a><span class="k">SHOW</span><span class="w"> </span><span class="n">INDEXES</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="p">;</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a><span class="k">SHOW</span><span class="w"> </span><span class="n">INDEXES</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="p">;</span>
 </span></code></pre></div>
+<h3 id="call-lance_prewarm_index"><code>CALL lance_prewarm_index</code><a class="headerlink" href="#call-lance_prewarm_index" title="Permanent link">&para;</a></h3>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a><span class="k">CALL</span><span class="w"> </span><span class="n">lance_prewarm_index</span><span class="p">(</span><span class="s1">'s3://bucket/docs.lance'</span><span class="p">,</span><span class="w"> </span><span class="s1">'vec_idx'</span><span class="p">);</span>
+</span></code></pre></div>
+<p>Pass two strings, the dataset path or URI and the case-sensitive index name.
+For an attached table, use its underlying dataset path. The call targets only
+the current committed snapshot, resolved at execution. It returns one row
+with <code>success BOOLEAN</code> set to <code>true</code> when Lance finishes prewarming. A missing
+index raises a catalog error.</p>
+<p>Lance applies the default prewarm for the index type. For example, full-text
+prewarming caches posting lists. A phrase query may still fetch positions.
+Connections to the same DuckDB database share the cache for local searches.
+Entries can be evicted. Namespace-delegated searches use the service's cache.
+Prewarming preserves the dataset version.</p>
 <h3 id="drop-index"><code>DROP INDEX</code><a class="headerlink" href="#drop-index" title="Permanent link">&para;</a></h3>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-34-1"><a id="__codelineno-34-1" name="__codelineno-34-1" href="#__codelineno-34-1"></a><span class="k">DROP</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">vec_idx</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="p">;</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a><span class="k">DROP</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">vec_idx</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="p">;</span>
 </span></code></pre></div>
 <h3 id="alter-index-optimize"><code>ALTER INDEX ... OPTIMIZE</code><a class="headerlink" href="#alter-index-optimize" title="Permanent link">&para;</a></h3>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-35-1"><a id="__codelineno-35-1" name="__codelineno-35-1" href="#__codelineno-35-1"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">vec_idx</span>
-</span><span id="__span-35-2"><a id="__codelineno-35-2" name="__codelineno-35-2" href="#__codelineno-35-2"></a><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span>
-</span><span id="__span-35-3"><a id="__codelineno-35-3" name="__codelineno-35-3" href="#__codelineno-35-3"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="k">mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'append'</span><span class="p">);</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">vec_idx</span>
+</span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span>
+</span><span id="__span-37-3"><a id="__codelineno-37-3" name="__codelineno-37-3" href="#__codelineno-37-3"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="k">mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'append'</span><span class="p">);</span>
 </span></code></pre></div>
 <p>Use <code>ALTER TABLE ... OPTIMIZE INDEXES</code> for every index; see the Maintenance SQL section for the modes.</p>
 <h2 id="maintenance-sql">Maintenance SQL<a class="headerlink" href="#maintenance-sql" title="Permanent link">&para;</a></h2>
@@ -1265,23 +1365,99 @@ a literal default, issue <code>ADD COLUMN ... DEFAULT ...</code> and then
 - A dataset path string literal (for example <code>'path/to/dataset.lance'</code>)
 - An attached Lance table name (for example <code>ns.main.my_table</code>)</p>
 <h3 id="optimize"><code>OPTIMIZE</code><a class="headerlink" href="#optimize" title="Permanent link">&para;</a></h3>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-36-1"><a id="__codelineno-36-1" name="__codelineno-36-1" href="#__codelineno-36-1"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span>
-</span><span id="__span-36-2"><a id="__codelineno-36-2" name="__codelineno-36-2" href="#__codelineno-36-2"></a><span class="w">  </span><span class="n">target_rows_per_fragment</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1048576</span><span class="p">,</span>
-</span><span id="__span-36-3"><a id="__codelineno-36-3" name="__codelineno-36-3" href="#__codelineno-36-3"></a><span class="w">  </span><span class="n">max_rows_per_group</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1024</span><span class="p">,</span>
-</span><span id="__span-36-4"><a id="__codelineno-36-4" name="__codelineno-36-4" href="#__codelineno-36-4"></a><span class="w">  </span><span class="n">max_bytes_per_file</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
-</span><span id="__span-36-5"><a id="__codelineno-36-5" name="__codelineno-36-5" href="#__codelineno-36-5"></a><span class="w">  </span><span class="n">materialize_deletions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">true</span><span class="p">,</span>
-</span><span id="__span-36-6"><a id="__codelineno-36-6" name="__codelineno-36-6" href="#__codelineno-36-6"></a><span class="w">  </span><span class="n">materialize_deletions_threshold</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">.</span><span class="mi">1</span><span class="p">,</span>
-</span><span id="__span-36-7"><a id="__codelineno-36-7" name="__codelineno-36-7" href="#__codelineno-36-7"></a><span class="w">  </span><span class="n">num_threads</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
-</span><span id="__span-36-8"><a id="__codelineno-36-8" name="__codelineno-36-8" href="#__codelineno-36-8"></a><span class="w">  </span><span class="n">batch_size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
-</span><span id="__span-36-9"><a id="__codelineno-36-9" name="__codelineno-36-9" href="#__codelineno-36-9"></a><span class="w">  </span><span class="n">defer_index_remap</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">false</span>
-</span><span id="__span-36-10"><a id="__codelineno-36-10" name="__codelineno-36-10" href="#__codelineno-36-10"></a><span class="p">);</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span>
+</span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a><span class="w">  </span><span class="n">target_rows_per_fragment</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1048576</span><span class="p">,</span>
+</span><span id="__span-38-3"><a id="__codelineno-38-3" name="__codelineno-38-3" href="#__codelineno-38-3"></a><span class="w">  </span><span class="n">max_rows_per_group</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1024</span><span class="p">,</span>
+</span><span id="__span-38-4"><a id="__codelineno-38-4" name="__codelineno-38-4" href="#__codelineno-38-4"></a><span class="w">  </span><span class="n">max_bytes_per_file</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+</span><span id="__span-38-5"><a id="__codelineno-38-5" name="__codelineno-38-5" href="#__codelineno-38-5"></a><span class="w">  </span><span class="n">min_bytes_per_file</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1048576</span><span class="p">,</span>
+</span><span id="__span-38-6"><a id="__codelineno-38-6" name="__codelineno-38-6" href="#__codelineno-38-6"></a><span class="w">  </span><span class="n">materialize_deletions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">true</span><span class="p">,</span>
+</span><span id="__span-38-7"><a id="__codelineno-38-7" name="__codelineno-38-7" href="#__codelineno-38-7"></a><span class="w">  </span><span class="n">materialize_deletions_threshold</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">.</span><span class="mi">1</span><span class="p">,</span>
+</span><span id="__span-38-8"><a id="__codelineno-38-8" name="__codelineno-38-8" href="#__codelineno-38-8"></a><span class="w">  </span><span class="n">num_threads</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+</span><span id="__span-38-9"><a id="__codelineno-38-9" name="__codelineno-38-9" href="#__codelineno-38-9"></a><span class="w">  </span><span class="n">batch_size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+</span><span id="__span-38-10"><a id="__codelineno-38-10" name="__codelineno-38-10" href="#__codelineno-38-10"></a><span class="w">  </span><span class="n">io_buffer_size</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1048576</span><span class="p">,</span>
+</span><span id="__span-38-11"><a id="__codelineno-38-11" name="__codelineno-38-11" href="#__codelineno-38-11"></a><span class="w">  </span><span class="n">defer_index_remap</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">false</span><span class="p">,</span>
+</span><span id="__span-38-12"><a id="__codelineno-38-12" name="__codelineno-38-12" href="#__codelineno-38-12"></a><span class="w">  </span><span class="n">index_remap_mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'direct'</span><span class="p">,</span>
+</span><span id="__span-38-13"><a id="__codelineno-38-13" name="__codelineno-38-13" href="#__codelineno-38-13"></a><span class="w">  </span><span class="n">compaction_mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'try_binary_copy'</span><span class="p">,</span>
+</span><span id="__span-38-14"><a id="__codelineno-38-14" name="__codelineno-38-14" href="#__codelineno-38-14"></a><span class="w">  </span><span class="n">binary_copy_read_batch_bytes</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">16777216</span><span class="p">,</span>
+</span><span id="__span-38-15"><a id="__codelineno-38-15" name="__codelineno-38-15" href="#__codelineno-38-15"></a><span class="w">  </span><span class="n">max_source_fragments</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">100</span><span class="p">,</span>
+</span><span id="__span-38-16"><a id="__codelineno-38-16" name="__codelineno-38-16" href="#__codelineno-38-16"></a><span class="w">  </span><span class="n">max_source_rows</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1000000</span><span class="p">,</span>
+</span><span id="__span-38-17"><a id="__codelineno-38-17" name="__codelineno-38-17" href="#__codelineno-38-17"></a><span class="w">  </span><span class="n">max_source_bytes</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1073741824</span><span class="p">,</span>
+</span><span id="__span-38-18"><a id="__codelineno-38-18" name="__codelineno-38-18" href="#__codelineno-38-18"></a><span class="w">  </span><span class="n">source_budget_mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'soft'</span><span class="p">,</span>
+</span><span id="__span-38-19"><a id="__codelineno-38-19" name="__codelineno-38-19" href="#__codelineno-38-19"></a><span class="w">  </span><span class="n">excluded_fragment_ids</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="mi">3</span><span class="p">,</span><span class="w"> </span><span class="mi">7</span><span class="p">],</span>
+</span><span id="__span-38-20"><a id="__codelineno-38-20" name="__codelineno-38-20" href="#__codelineno-38-20"></a><span class="w">  </span><span class="n">max_overlays_per_fragment</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">10</span><span class="p">,</span>
+</span><span id="__span-38-21"><a id="__codelineno-38-21" name="__codelineno-38-21" href="#__codelineno-38-21"></a><span class="w">  </span><span class="n">data_storage_version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'2.2'</span><span class="p">,</span>
+</span><span id="__span-38-22"><a id="__codelineno-38-22" name="__codelineno-38-22" href="#__codelineno-38-22"></a><span class="w">  </span><span class="n">max_data_files_per_fragment</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+</span><span id="__span-38-23"><a id="__codelineno-38-23" name="__codelineno-38-23" href="#__codelineno-38-23"></a><span class="w">  </span><span class="k">scope</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'all'</span><span class="p">,</span>
+</span><span id="__span-38-24"><a id="__codelineno-38-24" name="__codelineno-38-24" href="#__codelineno-38-24"></a><span class="w">  </span><span class="n">data_cache_bytes</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">8388608</span>
+</span><span id="__span-38-25"><a id="__codelineno-38-25" name="__codelineno-38-25" href="#__codelineno-38-25"></a><span class="p">);</span>
 </span></code></pre></div>
+<p>Options are forwarded to Lance's compaction planner. The enum values are:
+- <code>index_remap_mode</code>: <code>compact</code> or <code>direct</code>.
+- <code>compaction_mode</code>: <code>reencode</code>, <code>try_binary_copy</code>, or <code>force_binary_copy</code>.
+- <code>source_budget_mode</code>: <code>hard</code> or <code>soft</code>.
+- <code>scope</code>: <code>all</code>, <code>rewrite_fragments</code>, or <code>repack_columns</code>.</p>
+<p><code>excluded_fragment_ids</code> is a numeric list. <code>data_storage_version</code> accepts Lance
+version selectors such as <code>2.0</code>, <code>2.1</code>, <code>2.2</code>, <code>stable</code>, and <code>next</code>. The
+selector sets the format of files written by this run. Other files keep their
+format, and future writes keep the dataset's default. See the
+<a href="https://github.com/lance-format/lance/blob/v15.0.0/rust/lance-table-runtime/src/optimize/planning.rs#L307-L324">Lance 15 format options</a>.
+<code>io_buffer_size</code> controls compaction I/O buffering, while <code>data_cache_bytes</code>
+controls the output writer's column-data cache. <code>binary_copy_read_batch_bytes</code>
+sets the read batch size used by binary copy.</p>
+<p>For compatibility, zero means "use the Lance default" for
+<code>target_rows_per_fragment</code>, <code>max_rows_per_group</code>, <code>max_bytes_per_file</code>,
+<code>num_threads</code>, and <code>batch_size</code>. This conversion does not apply to newer
+options: Lance rejects zero source budgets, <code>min_bytes_per_file = 0</code>, and
+<code>max_data_files_per_fragment = 0</code>. For <code>max_overlays_per_fragment</code>, omission
+keeps the Lance default, zero selects every fragment with an overlay, and
+explicit <code>NULL</code> disables the overlay-count trigger.</p>
+<p>The <code>max_source_fragments</code>, <code>max_source_rows</code>, and <code>max_source_bytes</code> options
+bound the source tasks admitted by one OPTIMIZE call; they do not split an
+indivisible task. Hard mode rejects an over-budget first task. Soft mode admits
+that task so the call can make progress, then stops if it exceeds a budget.
+Source bytes include data and overlay files, but not separate Blob v2 payload
+files.</p>
+<p>Lance considers a fragment for column repacking when its live data-file count
+exceeds <code>max_data_files_per_fragment</code>. The threshold is unset by default, which
+disables repacking. Set it to at least 1 when using <code>scope = 'repack_columns'</code>.
+See the <a href="https://github.com/lance-format/lance/blob/v15.0.0/rust/lance-table-runtime/src/optimize/planning.rs#L282-L306">Lance 15 repack criteria</a>.</p>
+<p>The scope determines which operations Lance commits.</p>
+<table>
+<thead>
+<tr>
+<th>Scope</th>
+<th>Work</th>
+<th>Lance transaction sequence</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>rewrite_fragments</code></td>
+<td>Rewrite selected fragments and materialize deletions</td>
+<td><code>ReserveFragments</code>, then <code>Rewrite</code></td>
+</tr>
+<tr>
+<td><code>repack_columns</code></td>
+<td>Repack data files without rewriting fragment identities or deletion files</td>
+<td><code>DataReplacement</code></td>
+</tr>
+<tr>
+<td><code>all</code></td>
+<td>Rewrite first, then repack the remaining fragments</td>
+<td><code>ReserveFragments</code>, <code>Rewrite</code>, then <code>DataReplacement</code></td>
+</tr>
+</tbody>
+</table>
+<p>With <code>scope = 'all'</code>, Lance commits the rewrite first and the repack separately.
+After an error or cancellation, the rewrite may already be visible. Reopen the
+latest snapshot and rerun <code>OPTIMIZE</code> so Lance plans the remaining work against
+that snapshot. See the <a href="https://github.com/lance-format/lance/blob/v15.0.0/rust/lance-table-runtime/src/optimize/commit.rs#L124-L135">Lance 15 commit order and retry contract</a>.</p>
 <p>Returns:
 - <code>Operation</code> (<code>compact</code>)
 - <code>Target</code>
 - <code>MetricsJSON</code> (compaction metrics)</p>
 <h3 id="vacuum-lance"><code>VACUUM LANCE</code><a class="headerlink" href="#vacuum-lance" title="Permanent link">&para;</a></h3>
-<p>When both <code>older_than_seconds</code> and <code>retain_n_versions</code> are omitted, cleanup retains
+<p>When <code>versions</code>, <code>older_than_seconds</code> and <code>retain_n_versions</code> are omitted, cleanup retains
 versions from the last 14 days. This also applies when only the safety flags are
 supplied. Set <code>older_than_seconds = 0</code> to use the current time as the cutoff, or
 set <code>retain_n_versions</code> alone to keep the most recent versions by count. When both
@@ -1289,29 +1465,66 @@ selectors are supplied, a version must fall outside both retention windows to be
 eligible for removal. Lance always keeps the current version. If a tagged version
 would expire, cleanup fails by default. Set <code>error_if_tagged_old_versions = false</code>
 to preserve that version and continue cleaning up the others.</p>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-37-1"><a id="__codelineno-37-1" name="__codelineno-37-1" href="#__codelineno-37-1"></a><span class="k">VACUUM</span><span class="w"> </span><span class="n">LANCE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span>
-</span><span id="__span-37-2"><a id="__codelineno-37-2" name="__codelineno-37-2" href="#__codelineno-37-2"></a><span class="w">  </span><span class="n">older_than_seconds</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1209600</span><span class="p">,</span>
-</span><span id="__span-37-3"><a id="__codelineno-37-3" name="__codelineno-37-3" href="#__codelineno-37-3"></a><span class="w">  </span><span class="n">delete_unverified</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">false</span><span class="p">,</span>
-</span><span id="__span-37-4"><a id="__codelineno-37-4" name="__codelineno-37-4" href="#__codelineno-37-4"></a><span class="w">  </span><span class="n">error_if_tagged_old_versions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">true</span><span class="p">,</span>
-</span><span id="__span-37-5"><a id="__codelineno-37-5" name="__codelineno-37-5" href="#__codelineno-37-5"></a><span class="w">  </span><span class="n">retain_n_versions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span>
-</span><span id="__span-37-6"><a id="__codelineno-37-6" name="__codelineno-37-6" href="#__codelineno-37-6"></a><span class="p">);</span>
+<p>Use <code>versions = [1, 3]</code> to select specific historical versions. Lance intersects
+the list with any explicit age and count limits and protects branch dependencies.
+An empty list is an error. Lance can also reclaim unreferenced files under its
+normal orphan-file rules. Use <code>dry_run = true</code> to preview a cleanup:</p>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a><span class="k">VACUUM</span><span class="w"> </span><span class="n">LANCE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="k">versions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">[</span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="mi">3</span><span class="p">],</span><span class="w"> </span><span class="n">dry_run</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">true</span><span class="p">);</span>
+</span></code></pre></div>
+<p>The preview returns <code>dry_run</code>, <code>read_version</code>, <code>stats</code>, <code>candidate_files</code>,
+<code>candidate_file_limit</code>, <code>candidate_files_truncated</code>, <code>referenced_branches</code> and
+<code>warnings</code> in <code>MetricsJSON</code>. Statistics cover all candidates. Lance includes
+up to 1,000 file details. The preview describes the snapshot identified by
+<code>read_version</code>. A later cleanup builds its plan from the dataset state at
+execution time. See <a href="https://github.com/lance-format/lance/blob/v15.0.0/rust/lance/src/dataset/cleanup.rs#L780-L815">Lance 15.0.0 cleanup preview and execution</a>.</p>
+<p><code>delete_rate_limit</code> bounds deleted paths per second, including paths in a bulk
+request. <code>delete_concurrency</code> bounds concurrent delete operations. Both take
+positive integers and apply across cascaded branches.</p>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-40-1"><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a><span class="k">VACUUM</span><span class="w"> </span><span class="n">LANCE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span>
+</span><span id="__span-40-2"><a id="__codelineno-40-2" name="__codelineno-40-2" href="#__codelineno-40-2"></a><span class="w">  </span><span class="n">older_than_seconds</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1209600</span><span class="p">,</span>
+</span><span id="__span-40-3"><a id="__codelineno-40-3" name="__codelineno-40-3" href="#__codelineno-40-3"></a><span class="w">  </span><span class="n">delete_unverified</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">false</span><span class="p">,</span>
+</span><span id="__span-40-4"><a id="__codelineno-40-4" name="__codelineno-40-4" href="#__codelineno-40-4"></a><span class="w">  </span><span class="n">error_if_tagged_old_versions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">true</span><span class="p">,</span>
+</span><span id="__span-40-5"><a id="__codelineno-40-5" name="__codelineno-40-5" href="#__codelineno-40-5"></a><span class="w">  </span><span class="n">retain_n_versions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span>
+</span><span id="__span-40-6"><a id="__codelineno-40-6" name="__codelineno-40-6" href="#__codelineno-40-6"></a><span class="p">);</span>
 </span></code></pre></div>
 <p>Returns:
 - <code>Operation</code> (<code>cleanup</code>)
 - <code>Target</code>
-- <code>MetricsJSON</code> (<code>bytes_removed</code>, <code>old_versions</code>, <code>failed_deletes</code>)</p>
+- <code>MetricsJSON</code> for an executed cleanup includes <code>bytes_removed</code>, <code>old_versions</code>,
+  <code>failed_deletes</code>, <code>data_files_removed</code>, <code>transaction_files_removed</code>,
+  <code>index_files_removed</code> and <code>deletion_files_removed</code>.</p>
 <p>Notes:
 - Cleanup is best-effort: a file that cannot be deleted is counted in <code>failed_deletes</code> and left in place for a later run instead of failing the statement.
-- <code>delete_unverified = true</code> removes unreferenced data and index files regardless of age, including those of writes that have not committed, so use it only when nothing else is writing to the dataset. It is rejected while a transaction in this database holds Lance writes it has not committed, though a write or <code>COMMIT</code> that is still running is not detected. The rejection aborts the transaction it runs in, so a following <code>COMMIT</code> rolls that transaction back.</p>
+- Cleanup with <code>delete_unverified = true</code> removes unreferenced data and index
+  files regardless of age, including files from uncommitted writes. Within one
+  DuckDB instance, only one such cleanup can run at a time. While cleanup is
+  running, a Lance write can start only if both targets resolve to different
+  local datasets, even when cleanup specifies its target by path. Local paths,
+  <code>file://</code> URLs, <code>..</code> components, and symlinks that resolve to the same dataset
+  still conflict. Cleanup by path fails if any Lance write is active. Cleanup
+  by catalog table can start alongside active writes only if each write is
+  bound to a catalog table whose local dataset is known to differ from the
+  cleanup target. An active <code>COPY ... (FORMAT lance)</code> therefore blocks
+  table-bound cleanup even when it writes to a different local dataset.
+  Object-store URLs and REST namespace tables have unknown dataset identities
+  for these checks. Cleanup targeting either rejects all Lance writes in the
+  instance. An active write to either, including REST <code>CREATE OR REPLACE TABLE</code>,
+  prevents destructive cleanup anywhere in the instance. These restrictions
+  cover writes in progress and writes awaiting <code>COMMIT</code>, including DML,
+  <code>CREATE TABLE</code> and CTAS, index changes, maintenance writes, and schema changes
+  that rewrite data. A conflict aborts the transaction that encounters it, so a
+  following <code>COMMIT</code> rolls back that transaction. A read-only preview with
+  <code>dry_run = true</code> is allowed while writes are pending. Coordinate separately
+  with Lance writers outside the DuckDB instance.</p>
 <h3 id="alter-index-optimize-and-alter-table-optimize-indexes"><code>ALTER INDEX ... OPTIMIZE</code> and <code>ALTER TABLE ... OPTIMIZE INDEXES</code><a class="headerlink" href="#alter-index-optimize-and-alter-table-optimize-indexes" title="Permanent link">&para;</a></h3>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-38-1"><a id="__codelineno-38-1" name="__codelineno-38-1" href="#__codelineno-38-1"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">vec_idx</span>
-</span><span id="__span-38-2"><a id="__codelineno-38-2" name="__codelineno-38-2" href="#__codelineno-38-2"></a><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span>
-</span><span id="__span-38-3"><a id="__codelineno-38-3" name="__codelineno-38-3" href="#__codelineno-38-3"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span>
-</span><span id="__span-38-4"><a id="__codelineno-38-4" name="__codelineno-38-4" href="#__codelineno-38-4"></a><span class="w">  </span><span class="k">mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'merge'</span><span class="p">,</span>
-</span><span id="__span-38-5"><a id="__codelineno-38-5" name="__codelineno-38-5" href="#__codelineno-38-5"></a><span class="w">  </span><span class="n">num_indices_to_merge</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span>
-</span><span id="__span-38-6"><a id="__codelineno-38-6" name="__codelineno-38-6" href="#__codelineno-38-6"></a><span class="p">);</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">INDEX</span><span class="w"> </span><span class="n">vec_idx</span>
+</span><span id="__span-41-2"><a id="__codelineno-41-2" name="__codelineno-41-2" href="#__codelineno-41-2"></a><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span>
+</span><span id="__span-41-3"><a id="__codelineno-41-3" name="__codelineno-41-3" href="#__codelineno-41-3"></a><span class="n">OPTIMIZE</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span>
+</span><span id="__span-41-4"><a id="__codelineno-41-4" name="__codelineno-41-4" href="#__codelineno-41-4"></a><span class="w">  </span><span class="k">mode</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'merge'</span><span class="p">,</span>
+</span><span id="__span-41-5"><a id="__codelineno-41-5" name="__codelineno-41-5" href="#__codelineno-41-5"></a><span class="w">  </span><span class="n">num_indices_to_merge</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span>
+</span><span id="__span-41-6"><a id="__codelineno-41-6" name="__codelineno-41-6" href="#__codelineno-41-6"></a><span class="p">);</span>
 </span></code></pre></div>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-39-1"><a id="__codelineno-39-1" name="__codelineno-39-1" href="#__codelineno-39-1"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="n">OPTIMIZE</span><span class="w"> </span><span class="n">INDEXES</span><span class="w"> </span><span class="p">[</span><span class="k">WITH</span><span class="w"> </span><span class="p">(...)];</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="n">OPTIMIZE</span><span class="w"> </span><span class="n">INDEXES</span><span class="w"> </span><span class="p">[</span><span class="k">WITH</span><span class="w"> </span><span class="p">(...)];</span>
 </span></code></pre></div>
 <p><code>ALTER INDEX ... OPTIMIZE</code> requires the named index to exist. An existing index with no new rows can complete successfully.</p>
 <p><code>ALTER TABLE ... OPTIMIZE INDEXES</code> optimizes every index of the table in one statement and accepts the same options (<code>index_name</code> is <code>null</code> in the metrics; a table without indices is a no-op). Lance may skip an index it cannot rewrite (for example one of an unknown type or a newer segment version) and only logs a warning that this extension does not surface; the metrics do not list skipped indices, so check <code>SHOW INDEXES</code> when it matters.</p>
@@ -1326,25 +1539,32 @@ to preserve that version and continue cleaning up the others.</p>
 - <code>Target</code>
 - <code>MetricsJSON</code></p>
 <h3 id="auto-cleanup-configuration">Auto cleanup configuration<a class="headerlink" href="#auto-cleanup-configuration" title="Permanent link">&para;</a></h3>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-40-1"><a id="__codelineno-40-1" name="__codelineno-40-1" href="#__codelineno-40-1"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span>
-</span><span id="__span-40-2"><a id="__codelineno-40-2" name="__codelineno-40-2" href="#__codelineno-40-2"></a><span class="k">SET</span><span class="w"> </span><span class="n">AUTO_CLEANUP</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="nb">interval</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="n">older_than</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'1h'</span><span class="p">,</span><span class="w"> </span><span class="n">retain_versions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">);</span>
-</span><span id="__span-40-3"><a id="__codelineno-40-3" name="__codelineno-40-3" href="#__codelineno-40-3"></a>
-</span><span id="__span-40-4"><a id="__codelineno-40-4" name="__codelineno-40-4" href="#__codelineno-40-4"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="n">UNSET</span><span class="w"> </span><span class="n">AUTO_CLEANUP</span><span class="p">;</span>
-</span><span id="__span-40-5"><a id="__codelineno-40-5" name="__codelineno-40-5" href="#__codelineno-40-5"></a>
-</span><span id="__span-40-6"><a id="__codelineno-40-6" name="__codelineno-40-6" href="#__codelineno-40-6"></a><span class="k">SHOW</span><span class="w"> </span><span class="n">MAINTENANCE</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="p">;</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-43-1"><a id="__codelineno-43-1" name="__codelineno-43-1" href="#__codelineno-43-1"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span>
+</span><span id="__span-43-2"><a id="__codelineno-43-2" name="__codelineno-43-2" href="#__codelineno-43-2"></a><span class="k">SET</span><span class="w"> </span><span class="n">AUTO_CLEANUP</span><span class="w"> </span><span class="k">WITH</span><span class="w"> </span><span class="p">(</span><span class="nb">interval</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="n">older_than</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'1h'</span><span class="p">,</span><span class="w"> </span><span class="n">retain_versions</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">3</span><span class="p">,</span>
+</span><span id="__span-43-3"><a id="__codelineno-43-3" name="__codelineno-43-3" href="#__codelineno-43-3"></a><span class="w">                       </span><span class="n">delete_rate_limit</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">1000</span><span class="p">,</span><span class="w"> </span><span class="n">delete_concurrency</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="mi">4</span><span class="p">);</span>
+</span><span id="__span-43-4"><a id="__codelineno-43-4" name="__codelineno-43-4" href="#__codelineno-43-4"></a>
+</span><span id="__span-43-5"><a id="__codelineno-43-5" name="__codelineno-43-5" href="#__codelineno-43-5"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="w"> </span><span class="n">UNSET</span><span class="w"> </span><span class="n">AUTO_CLEANUP</span><span class="p">;</span>
+</span><span id="__span-43-6"><a id="__codelineno-43-6" name="__codelineno-43-6" href="#__codelineno-43-6"></a>
+</span><span id="__span-43-7"><a id="__codelineno-43-7" name="__codelineno-43-7" href="#__codelineno-43-7"></a><span class="k">SHOW</span><span class="w"> </span><span class="n">MAINTENANCE</span><span class="w"> </span><span class="k">ON</span><span class="w"> </span><span class="s1">'path/to/dataset.lance'</span><span class="p">;</span>
 </span></code></pre></div>
 <p><code>SHOW MAINTENANCE</code> returns key/value rows including:
 - <code>enabled</code>
 - <code>interval</code> (if configured)
 - <code>older_than</code> (if configured)
-- <code>retain_versions</code> (if configured)</p>
+- <code>retain_versions</code> (if configured)
+- <code>delete_rate_limit</code> and <code>delete_concurrency</code> (if configured)</p>
+<p><code>SET AUTO_CLEANUP</code> replaces these settings together. Omitted optional settings
+revert to Lance's defaults. <code>UNSET AUTO_CLEANUP</code> removes these settings together.
+For a table using Lance's native retention rules, <code>SHOW MAINTENANCE</code> displays
+its <code>policy_interval</code>. Change that policy in Lance. SQL rejects <code>SET</code> and
+<code>UNSET</code> on these tables and preserves the policy's delete limits.</p>
 <h2 id="versions-and-tags">Versions and tags<a class="headerlink" href="#versions-and-tags" title="Permanent link">&para;</a></h2>
 <p>Every committed write creates a new dataset version. <code>lance_versions</code> and <code>lance_tags</code> are read-only and accept a dataset path string literal or an attached Lance table name.</p>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-41-1"><a id="__codelineno-41-1" name="__codelineno-41-1" href="#__codelineno-41-1"></a><span class="c1">-- List versions and the tags that point at them.</span>
-</span><span id="__span-41-2"><a id="__codelineno-41-2" name="__codelineno-41-2" href="#__codelineno-41-2"></a><span class="k">SELECT</span><span class="w"> </span><span class="k">version</span><span class="p">,</span><span class="w"> </span><span class="ss">"timestamp"</span><span class="p">,</span><span class="w"> </span><span class="n">tags</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">lance_versions</span><span class="p">(</span><span class="s1">'path/to/dataset.lance'</span><span class="p">);</span>
-</span><span id="__span-41-3"><a id="__codelineno-41-3" name="__codelineno-41-3" href="#__codelineno-41-3"></a>
-</span><span id="__span-41-4"><a id="__codelineno-41-4" name="__codelineno-41-4" href="#__codelineno-41-4"></a><span class="c1">-- List tags.</span>
-</span><span id="__span-41-5"><a id="__codelineno-41-5" name="__codelineno-41-5" href="#__codelineno-41-5"></a><span class="k">SELECT</span><span class="w"> </span><span class="n">tag</span><span class="p">,</span><span class="w"> </span><span class="k">version</span><span class="p">,</span><span class="w"> </span><span class="n">branch</span><span class="p">,</span><span class="w"> </span><span class="n">created_at</span><span class="p">,</span><span class="w"> </span><span class="n">updated_at</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">lance_tags</span><span class="p">(</span><span class="s1">'ns.main.my_table'</span><span class="p">);</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-44-1"><a id="__codelineno-44-1" name="__codelineno-44-1" href="#__codelineno-44-1"></a><span class="c1">-- List versions and the tags that point at them.</span>
+</span><span id="__span-44-2"><a id="__codelineno-44-2" name="__codelineno-44-2" href="#__codelineno-44-2"></a><span class="k">SELECT</span><span class="w"> </span><span class="k">version</span><span class="p">,</span><span class="w"> </span><span class="ss">"timestamp"</span><span class="p">,</span><span class="w"> </span><span class="n">tags</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">lance_versions</span><span class="p">(</span><span class="s1">'path/to/dataset.lance'</span><span class="p">);</span>
+</span><span id="__span-44-3"><a id="__codelineno-44-3" name="__codelineno-44-3" href="#__codelineno-44-3"></a>
+</span><span id="__span-44-4"><a id="__codelineno-44-4" name="__codelineno-44-4" href="#__codelineno-44-4"></a><span class="c1">-- List tags.</span>
+</span><span id="__span-44-5"><a id="__codelineno-44-5" name="__codelineno-44-5" href="#__codelineno-44-5"></a><span class="k">SELECT</span><span class="w"> </span><span class="n">tag</span><span class="p">,</span><span class="w"> </span><span class="k">version</span><span class="p">,</span><span class="w"> </span><span class="n">branch</span><span class="p">,</span><span class="w"> </span><span class="n">created_at</span><span class="p">,</span><span class="w"> </span><span class="n">updated_at</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">lance_tags</span><span class="p">(</span><span class="s1">'ns.main.my_table'</span><span class="p">);</span>
 </span></code></pre></div>
 <ul>
 <li><code>lance_versions</code> returns <code>version</code> (<code>BIGINT</code>), <code>timestamp</code> (<code>TIMESTAMP WITH TIME ZONE</code>) and <code>tags</code> (<code>VARCHAR[]</code>).</li>
@@ -1358,9 +1578,9 @@ require access to its storage. A tag stored only in the REST catalog is
 unavailable through these SQL interfaces.</p>
 <p>On a writable directory attachment, use <code>ALTER TABLE</code> to tag a committed
 version or drop a tag. Both statements require autocommit.</p>
-<div class="language-sql highlight"><pre><span></span><code><span id="__span-42-1"><a id="__codelineno-42-1" name="__codelineno-42-1" href="#__codelineno-42-1"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">my_table</span><span class="w"> </span><span class="k">CREATE</span><span class="w"> </span><span class="n">TAG</span><span class="w"> </span><span class="s1">'Release-2'</span><span class="w"> </span><span class="k">AT</span><span class="w"> </span><span class="k">VERSION</span><span class="w"> </span><span class="mi">7</span><span class="p">;</span>
-</span><span id="__span-42-2"><a id="__codelineno-42-2" name="__codelineno-42-2" href="#__codelineno-42-2"></a><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">my_table</span><span class="w"> </span><span class="k">AT</span><span class="w"> </span><span class="p">(</span><span class="k">VERSION</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="s1">'tag:Release-2'</span><span class="p">);</span>
-</span><span id="__span-42-3"><a id="__codelineno-42-3" name="__codelineno-42-3" href="#__codelineno-42-3"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">my_table</span><span class="w"> </span><span class="k">DROP</span><span class="w"> </span><span class="n">TAG</span><span class="w"> </span><span class="s1">'Release-2'</span><span class="p">;</span>
+<div class="language-sql highlight"><pre><span></span><code><span id="__span-45-1"><a id="__codelineno-45-1" name="__codelineno-45-1" href="#__codelineno-45-1"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">my_table</span><span class="w"> </span><span class="k">CREATE</span><span class="w"> </span><span class="n">TAG</span><span class="w"> </span><span class="s1">'Release-2'</span><span class="w"> </span><span class="k">AT</span><span class="w"> </span><span class="k">VERSION</span><span class="w"> </span><span class="mi">7</span><span class="p">;</span>
+</span><span id="__span-45-2"><a id="__codelineno-45-2" name="__codelineno-45-2" href="#__codelineno-45-2"></a><span class="k">SELECT</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">my_table</span><span class="w"> </span><span class="k">AT</span><span class="w"> </span><span class="p">(</span><span class="k">VERSION</span><span class="w"> </span><span class="o">=&gt;</span><span class="w"> </span><span class="s1">'tag:Release-2'</span><span class="p">);</span>
+</span><span id="__span-45-3"><a id="__codelineno-45-3" name="__codelineno-45-3" href="#__codelineno-45-3"></a><span class="k">ALTER</span><span class="w"> </span><span class="k">TABLE</span><span class="w"> </span><span class="n">ns</span><span class="p">.</span><span class="n">main</span><span class="p">.</span><span class="n">my_table</span><span class="w"> </span><span class="k">DROP</span><span class="w"> </span><span class="n">TAG</span><span class="w"> </span><span class="s1">'Release-2'</span><span class="p">;</span>
 </span></code></pre></div>
 <p>Creating a tag requires a new name and an existing positive version. New tag
 names may contain ASCII letters, digits, underscores, hyphens and dots, subject
@@ -1374,10 +1594,6 @@ do not support these two write statements.</p>
 different times, even when both connections use the same attachment. This
 includes automatic cleanup after ordinary writes. Cleanup reads the tag list
 once and can delete a version whose tag was created after that read.</p>
-<p>With Lance 14.0.3, <code>CREATE TAG</code> rejects local dataset paths whose components
-would change when Lance builds the staging path, such as <code>warehouse~tags/t.lance</code>.
-This restriction can be lifted after the extension picks up
-<a href="https://github.com/lance-format/lance/pull/11220">Lance's local staging fix</a>.</p>
       </article>
 
       <div class="ld-pagenav">
@@ -1428,9 +1644,11 @@ This restriction can be lifted after the extension picks up
       <a class="ld-toc__h2" href="#ddl-on-attached-tables">DDL on attached tables</a>
       <a class="ld-toc__h3" href="#drop-table">DROP TABLE</a>
       <a class="ld-toc__h3" href="#alter-table">ALTER TABLE</a>
+      <a class="ld-toc__h3" href="#table-configuration">Table configuration</a>
       <a class="ld-toc__h2" href="#index-ddl">Index DDL</a>
       <a class="ld-toc__h3" href="#create-index">CREATE INDEX</a>
       <a class="ld-toc__h3" href="#show-indexes">SHOW INDEXES</a>
+      <a class="ld-toc__h3" href="#call-lance_prewarm_index">CALL lance_prewarm_index</a>
       <a class="ld-toc__h3" href="#drop-index">DROP INDEX</a>
       <a class="ld-toc__h3" href="#alter-index-optimize">ALTER INDEX ... OPTIMIZE</a>
       <a class="ld-toc__h2" href="#maintenance-sql">Maintenance SQL</a>
