@@ -405,7 +405,7 @@ scans rather than being loaded into memory first.</p>
 <tr>
 <td><code>SQL_MEMORY_LIMIT_BYTES</code></td>
 <td>25% of the effective memory limit</td>
-<td>Memory pool shared by all queries. Operators that can spill do so before they take its last eighth, which stays for those that cannot (see <strong>Memory</strong> below); others fail with <code>resources_exhausted</code> at the limit.</td>
+<td>Memory pool shared by all queries. Operators that can spill, once their query holds more than an eighth of it, do so before they take its last eighth, which stays for those that cannot (see <strong>Memory</strong> below); others fail with <code>resources_exhausted</code> at the limit.</td>
 </tr>
 <tr>
 <td><code>SQL_QUERY_MEMORY_LIMIT_BYTES</code></td>
@@ -426,6 +426,11 @@ scans rather than being loaded into memory first.</p>
 <td><code>SQL_SPILL_DIR</code> / <code>SQL_SPILL_LIMIT_BYTES</code></td>
 <td>OS temp dir / 10 GiB</td>
 <td>Spill location and budget across all queries; <code>0</code> disables spilling. Each server spills into a locked directory of its own there and removes the directories stopped servers left (see <strong>Spill directories</strong> under <a href="#enabling-sql">Enabling SQL</a>).</td>
+</tr>
+<tr>
+<td><code>SQL_SPILL_COMPRESSION</code></td>
+<td><code>none</code></td>
+<td>Compression of spill files: <code>none</code>, <code>lz4</code> or <code>zstd</code>, the names <code>SQL_EXCHANGE_COMPRESSION</code> takes. Sorts, aggregations and sort-merge and nested-loop joins then usually write and read fewer bytes (a buffer that would not shrink is stored as it is), for the CPU time to compress and decompress them, and <code>SQL_SPILL_LIMIT_BYTES</code> counts their compressed bytes; repartitions still spill uncompressed. Each node applies its own setting, to its queries and to the tasks its worker runs for any query; unlike <code>SQL_EXCHANGE_COMPRESSION</code>, a query's owner does not choose it for the query's other nodes.</td>
 </tr>
 <tr>
 <td><code>SQL_INDEX_CACHE_BYTES</code> / <code>SQL_METADATA_CACHE_BYTES</code></td>
@@ -593,10 +598,15 @@ most a sixteenth of the query's memory (<code>SQL_EXCHANGE_BUFFER_BYTES</code>).
 it, a sort could hold the whole limit just when an exchange buffer of the same
 query needs more, and the query would fail although the sort could have
 spilled. An operator that holds nothing still takes whatever fits, so it can
-always make progress. Reservations that cannot spill and need more than the
-eighth while spilling operators hold the rest still fail the query. With
-spilling disabled (<code>SQL_SPILL_LIMIT_BYTES</code> set to <code>0</code>), spilling operators fail
-instead of spilling, so they may use the whole limit.</p>
+always make progress. The pool's eighth binds only queries that hold more than
+an eighth of the pool, so the queries holding the most spill first. A query
+holding less would free little, and its aggregations could not spill at all
+while other queries hold the pool past seven eighths: an aggregation spills by
+releasing its state and then reserving memory to sort it, and the eighth would
+refuse that reservation too. Reservations that cannot spill and need more than
+is left of the eighth while spilling operators hold the rest still fail the
+query. With spilling disabled (<code>SQL_SPILL_LIMIT_BYTES</code> set to <code>0</code>), spilling
+operators fail instead of spilling, so they may use the whole limit.</p>
 <p>A sort can still fail with <code>resources_exhausted</code> instead of spilling. Before
 each spill, a sorting partition merges the runs it buffered, and that merge
 cannot spill: it holds a batch of every run along with that batch's sort keys.
@@ -939,7 +949,7 @@ incremental chunk encoding, staged attempt measurements and staged query output
 budget calls. Earlier revisions are refused
 before task dispatch. Standalone SQL and disabled SQL do not start a worker
 listener.
-The workspace pins a narrow <a href="https://github.com/jja725/datafusion-distributed/blob/e7b3b5a583cca86211542b29b1e5dcadce0d1a65/BACKPORT.md">DFD 3.0.0 compatibility backport</a>
+The workspace pins a narrow <a href="https://github.com/jja725/datafusion-distributed/blob/b450cf24b5b4db8791ad41cf529b57f1a71e0dfb/BACKPORT.md">DFD 3.0.0 compatibility backport</a>
 without changing the resolved DataFusion 54 / Arrow 58 versions or features.
 It also includes <a href="https://github.com/datafusion-contrib/datafusion-distributed/pull/780">upstream task-cache cleanup</a>:
 closing a coordinator channel releases the worker cache's plan and session
@@ -1087,6 +1097,11 @@ references immediately. Existing partition streams retain their own references.<
 <td><code>SQL_ROUTING_SHARED_CPUS</code></td>
 <td><code>true</code></td>
 <td>Whether distributed candidates are priced on the CPUs the ready members report they share (one container's CPU quota, one host), and <code>auto</code> runs a query on one node when a distributed mode is estimated slower there (see <a href="#routing">Routing</a>); <code>false</code> prices every member as a reference node of its own.</td>
+</tr>
+<tr>
+<td><code>SQL_ROUTING_GRANTED_PARTITIONS</code></td>
+<td><code>false</code></td>
+<td>Whether a streaming query's tasks on members that share CPUs plan with the partitions the CPUs granted to each allow (a stage's CPUs over its tasks, rounded down to a power of two, at least two), when that is fewer than <code>SQL_TARGET_PARTITIONS</code> (see <a href="#routing">Routing</a>).</td>
 </tr>
 <tr>
 <td><code>SQL_RACE</code></td>
@@ -1417,8 +1432,9 @@ low, or the high, end of its own range. The query's memory is estimated too:
 hash join build sides (twice their size while they are concatenated) and
 window buffers cannot spill; aggregation and sort state can.</p>
 <p>One node's memory is also estimated as its memory pool reserves it: the
-<code>single</code> candidate's <code>reserved_memory</code>. Whether <code>single</code> fits rests on that
-estimate, which differs in two ways:</p>
+<code>single</code> candidate's <code>reserved_memory</code>. Whether <code>single</code> fits, and what a
+<code>single</code> query holds in admission's budget, rest on that estimate, which
+differs in two ways:</p>
 <ul>
 <li>It counts the rows runtime filters are sure to remove. At a scan below a
   hash join's probe side, the join's filter keeps the rows an equi-join with
@@ -1431,8 +1447,8 @@ estimate, which differs in two ways:</p>
   collects its build side; each a power of two of buckets for eight sevenths
   of its rows), but not the copy the batches are concatenated into.</li>
 </ul>
-<p>The reported estimate, its time and admission leave both out, so the
-single-node reference stays comparable. Distributed candidates hold their
+<p>The reported estimate and its time leave both out, so the single-node
+reference stays comparable. Distributed candidates hold their
 hash join builds as the pool reserves them too, in every task that builds
 them: a build side collected whole has one table of all its rows in each
 task that collects it, and a partitioned join one table per partition in
@@ -1721,6 +1737,41 @@ With broadcasts off (<code>SQL_BROADCAST_JOINS=false</code>), joins planned with
 estimates (<code>SQL_COST_BASED_JOINS=false</code>), <code>SQL_JOIN_COLLECT_MAX_BYTES=0</code>, or
 <code>SQL_ROUTING_BUILD_CANDIDATES=1</code>, every streaming query's joins plan as
 routed.</p>
+<p><strong>Partitions per task.</strong> DataFusion plans a query with <code>SQL_TARGET_PARTITIONS</code>
+partitions, for the CPUs of one node, and a streaming query runs a task of
+each of its stages on each member at once, each with that many partitions, so
+members that share CPUs run several times more partitions than they have
+CPUs. With <code>SQL_ROUTING_GRANTED_PARTITIONS=true</code>, once a streaming query's
+topology, join order and hash join builds are chosen, its tasks on members
+that share CPUs plan with the partitions the CPUs granted to each allow: the
+members' worth of CPUs a stage's tasks run on (see the shared CPUs above;
+with <code>SQL_ROUTING_SHARED_CPUS=false</code> the step does not run), over the most
+tasks one of its predicted stages runs (one per ready member, or as the
+topology or <code>SQL_STAGE_MAX_TASKS</code> caps them), rounded down to a power of two
+and at least two. Two members of one 15-CPU pool grant each of a stage's two
+tasks 7.5 CPUs: four partitions. When that is fewer partitions than the query
+planned with, the query is planned again with them from its optimized plan,
+keeping its join order and builds, and that plan replaces the one chosen
+before unless its schema or output ordering differ, it would run in other
+stages, or the plan DataFusion Distributed makes from it does not have the
+stages predicted for it. The cost model prices fewer partitions as idle cores
+and does not price partitions contending for shared CPUs, so the choice
+follows the CPUs granted: the estimates, the mode, the topology and what
+admission holds stay those of the plan chosen before. The decision's
+<code>partitions</code> reports the tasks per stage, the CPUs they run on and those
+granted to each, the partitions the query planned with (<code>initial</code>) and runs
+with (<code>chosen</code>), the reason, the microseconds planning again and checking the
+stages took, and whether the plan had the predicted stages (<code>revalidated</code>);
+<code>EXPLAIN</code> prints it. Members that share no CPUs, or report none, queries
+planned with two partitions or fewer, and plans without stages (which run as
+one task on their owner) keep their partitions. Off by default.</p>
+<p>Several server processes that share one CPU quota each run their own query
+runtime (<code>SQL_THREADS</code>, one thread per CPU by default) and Lance's CPU pool
+(<code>LANCE_CPU_THREADS</code>, by default one thread per CPU less
+<code>LANCE_IO_CORE_RESERVATION</code>, two), and their threads together are several
+times the quota. Setting both to each process's share of the quota (for two
+processes on 15 CPUs, 8 each) lets the same CPUs do the work with less
+contention; <code>SQL_TARGET_PARTITIONS</code> follows <code>SQL_THREADS</code> unless it is set.</p>
 <p>Window aggregates with <code>FILTER</code>, such as
 <code>count(*) FILTER (WHERE v &gt; 5) OVER (PARTITION BY k)</code>, never run in
 distributed tasks: tasks run encoded plans, and DataFusion 54's plan encoding
@@ -2764,7 +2815,7 @@ produced and delivered, and where the query ran:</p>
 </tr>
 <tr>
 <td><code>stages</code></td>
-<td>For a completed distributed query (for a staged query that did not complete, the stages it committed), per stage: <code>stage</code>, <code>tasks</code> (and <code>planned_tasks</code> when adaptive staged execution ran it as other tasks: fewer when it coalesced them, more when it split skewed ones), the rows its tasks produced (<code>output_rows</code>, and <code>min_task_rows</code>/<code>max_task_rows</code> over its tasks, which show skew), its <code>shuffle_bytes</code>, for a streaming query the cost of exchanging its output (<code>exchange</code>, the same numbers as the query's without <code>compression</code>), and the time its tasks took. <code>task_compute_ms</code> is DataFusion's operator time (<code>elapsed_compute</code>) of its tasks in whole milliseconds, with <code>min_task_compute_ms</code>/<code>max_task_compute_ms</code> for the tasks with the least and the most; operator times can overlap, so this is neither CPU nor wall time, and it is absent when no task reported it. For a staged query, <code>min_task_ms</code>/<code>max_task_ms</code> are the wall times of the shortest and the longest task, from the start of the attempt the stage committed to the owner receiving its output (absent for a stage read from the stage cache).</td>
+<td>For a completed distributed query (for a staged query that did not complete, the stages it committed), per stage: <code>stage</code>, <code>tasks</code> (and <code>planned_tasks</code> when adaptive staged execution ran it as other tasks: fewer when it coalesced them, more when it split skewed ones), the rows its tasks produced (<code>output_rows</code>, and <code>min_task_rows</code>/<code>max_task_rows</code> over its tasks, which show skew), its <code>shuffle_bytes</code>, for a streaming query the cost of exchanging its output (<code>exchange</code>, the same numbers as the query's without <code>compression</code>), and the time its tasks took. <code>task_compute_ms</code> is DataFusion's operator time (<code>elapsed_compute</code>) of its tasks in whole milliseconds, with <code>min_task_compute_ms</code>/<code>max_task_compute_ms</code> for the tasks with the least and the most; operator times can overlap, so this is neither CPU nor wall time, and it is absent when no task reported it. For a staged query, <code>min_task_ms</code>/<code>max_task_ms</code> are the wall times of the shortest and the longest task, from the start of the attempt the stage committed to the owner receiving its output (absent for a stage read from the stage cache). For a streaming query, <code>workers</code> is how many workers the stage's tasks ran on and <code>max_worker_tasks</code> the most tasks of the stage one worker ran, and <code>builds</code> gives the hash join tables the stage's tasks built (absent for a stage without hash joins): <code>builds</code> tables (one per task for a collected build side, which every task builds whole; one per partition for a partitioned one), of them <code>collected</code>, their build-side <code>rows</code>, the <code>bytes</code> they held and the time building them took (<code>ms</code>), from DataFusion's <code>build_input_rows</code>, <code>build_mem_used</code> and <code>build_time</code>. <code>repeated</code> counts the collected tables another task of the stage had already built on the same worker (for each join and worker, the tasks there that built it, less one), and <code>repeated_bytes</code>/<code>repeated_ms</code> the bytes and build time of all those builds but the largest per join and worker: what building each table once per worker would have saved at least. With one task per member and stage (the default), nothing repeats; more tasks of a stage than ready members (<code>SQL_STAGE_MAX_TASKS</code>), or tasks placed on members without free slots, put several on one member. These three are absent for staged queries and when some task's worker is unknown.</td>
 </tr>
 <tr>
 <td><code>adaptive</code></td>
@@ -3201,7 +3252,10 @@ output report and are counted once across its output partitions. They do not
 change which attempt is committed or consumed.
 Streaming task profiles use metrics reported by DFD. They record what each
 task sent over Arrow Flight as <code>exchange_bytes</code>, with <code>encode_nanos</code> and
-<code>send_wait_nanos</code>. The plan's network boundaries carry their readers'
+<code>send_wait_nanos</code>, the <code>worker</code> the task ran on (its address, as its
+registration named it), and for a stage with hash joins the tables the task
+built as the stage's <code>builds</code> count them: <code>builds</code>, <code>build_bytes</code> and
+<code>build_nanos</code>. The plan's network boundaries carry their readers'
 <code>bytes_uncompressed</code>, <code>msg_count</code>, <code>decode_time</code>, <code>receive_start_time</code>,
 <code>receive_wait_time</code> and <code>receive_paused_time</code>. The final staged graph
 also retains original stage dependencies when the final coordinator plan has
@@ -3295,7 +3349,9 @@ sampled query executes, a task on the query runtime reads, once per
 interval, the cumulative counters of the operators the owner executes:
 output rows, bytes and batches, compute time and spilled bytes. Each sample
 also reads the owner process's CPU time and resident memory (Linux), what the
-node's memory pool and the query's part of it hold, the node's spill bytes,
+node's memory pool and the query's part of it hold, what the process's Lance
+native pools hold (<code>native_reserved_bytes</code>: pending reads and retained
+buffers, <code>SQL_NATIVE_MEMORY_LIMIT_BYTES</code>), the node's spill bytes,
 and the process's Lance reads so far (<code>lance</code>: bytes requested, read from
 storage and discarded as unwanted read-ahead, reads by size up to 64 KiB,
 1 MiB, 8 MiB and larger, and the time reads waited for an I/O slot, then for
@@ -3338,7 +3394,8 @@ the repartition or broadcast that heads it (DataFusion Distributed's producer
 head, which the member runs as a copy of its own and the task's <code>head</code>
 names), timed from when it decoded the plan: one interval in, then each
 interval, and once more when the task ends, which is when the owner's stream
-for it ends with the query's execution. A member samples at most as many
+for it ends with the query's execution. Its samples also count what the task
+sent to the tasks reading its partitions (<code>sent</code>). A member samples at most as many
 streaming tasks at once as it has task slots (<code>SQL_WORKER_MAX_TASKS</code>), and
 keeps the samples of at most 256 ended tasks, 16 MiB in all, each for a
 minute, until their owner reads them. Once the query's execution ends, its
@@ -3382,7 +3439,7 @@ query without samples returns <code>query_not_found</code>. The lines are, in or
 <tbody>
 <tr>
 <td><code>header</code></td>
-<td><code>version</code> (4; 3 before node figures had Lance reads, 2 before streaming tasks were sampled), <code>query_id</code>, <code>clock</code> (<code>owner_monotonic_ms_since_submit</code>), <code>task_clock</code> (<code>member_monotonic_ms_since_task_start</code>), <code>status</code> (<code>sampled</code>, <code>truncated</code> or <code>shed</code>), <code>requested_interval_ms</code>, <code>interval_ms</code>, <code>stride</code>, and the names of the <code>ops</code> columns.</td>
+<td><code>version</code> (6; 5 before streaming tasks' samples gave what they sent, 4 before node figures had native reservations, 3 before they had Lance reads, 2 before streaming tasks were sampled), <code>query_id</code>, <code>clock</code> (<code>owner_monotonic_ms_since_submit</code>), <code>task_clock</code> (<code>member_monotonic_ms_since_task_start</code>), <code>status</code> (<code>sampled</code>, <code>truncated</code> or <code>shed</code>), <code>requested_interval_ms</code>, <code>interval_ms</code>, <code>stride</code>, and the names of the <code>ops</code>, <code>exchanges</code> and <code>sent</code> columns.</td>
 </tr>
 <tr>
 <td><code>plan</code></td>
@@ -3390,7 +3447,7 @@ query without samples returns <code>query_not_found</code>. The lines are, in or
 </tr>
 <tr>
 <td><code>sample</code></td>
-<td><code>revision</code>, <code>at_ms</code> since submission, <code>wall_ms</code>, <code>event_seq</code> (the last history event then), <code>cost_us</code>, <code>node</code> (<code>cpu_ns</code>, <code>rss_bytes</code>, <code>pool_reserved_bytes</code>, <code>query_reserved_bytes</code>, <code>spill_bytes</code> and <code>lance</code>: <code>requested_bytes</code>, <code>read_bytes</code>, <code>discarded_bytes</code>, <code>reads_by_size</code>, <code>queue_ns</code>, <code>reserve_ns</code>, <code>read_ns</code>), and <code>ops</code>: <code>[id, rows, bytes, batches, compute_ns, spilled_bytes]</code> for each operator whose counters changed since the previous sample, null where the operator does not count it. With <code>?deltas=true</code>, <code>deltas</code> gives each change and <code>across_gap</code> marks a change that spans a gap. With <code>?rates=true</code>, <code>elapsed_ms</code> gives the time since the sample before (null for the first), <code>rates</code> each operator's change over it per second, as <code>[id, rows, bytes, batches, busy, spilled_bytes]</code> where <code>busy</code> is its compute time per elapsed time (its partitions computing on average), for the operators <code>deltas</code> would list, and <code>node_rates</code> the node's: <code>cpu</code> (the process's CPU time per elapsed time) and <code>lance</code> (<code>requested_bytes</code>, <code>read_bytes</code>, <code>discarded_bytes</code> and <code>reads</code> per second, and <code>queue</code>, <code>reserve</code> and <code>read</code>: the reads waiting for an I/O slot, for native memory and for storage on average), null unless both samples have Lance reads; with <code>across_gap</code> too. Samples are timed in whole milliseconds, so rates need at least 10 ms between the two samples: the first sample, and one taken sooner after the one before (often the last, taken when execution ends), have empty <code>rates</code> and null <code>node_rates</code>. Memory and spill figures are levels: the samples give them. Rates are rounded to the thousandth. An owner running an earlier version refuses <code>rates</code> as an unknown parameter.</td>
+<td><code>revision</code>, <code>at_ms</code> since submission, <code>wall_ms</code>, <code>event_seq</code> (the last history event then), <code>cost_us</code>, <code>node</code> (<code>cpu_ns</code>, <code>rss_bytes</code>, <code>pool_reserved_bytes</code>, <code>query_reserved_bytes</code>, <code>native_reserved_bytes</code>, <code>spill_bytes</code> and <code>lance</code>: <code>requested_bytes</code>, <code>read_bytes</code>, <code>discarded_bytes</code>, <code>reads_by_size</code>, <code>queue_ns</code>, <code>reserve_ns</code>, <code>read_ns</code>), and <code>ops</code>: <code>[id, rows, bytes, batches, compute_ns, spilled_bytes]</code> for each operator whose counters changed since the previous sample, null where the operator does not count it. <code>exchanges</code> (from version 5, only when one changed): <code>[id, bytes, uncompressed_bytes, decode_ns, first_wait_ns, wait_ns, paused_ns]</code> for each operator reading other tasks' output over the network (a streaming task's network shuffle, coalesce or broadcast) whose counters changed: the bytes it received as sent and without body compression, the time it took to decode them (decompression included), the time until each input sent a first message, the time it then waited for later ones, and the time it stopped reading because its connection's budget was full, summed over its partitions and inputs. Partitions read on the same member count nothing. With <code>?deltas=true</code>, <code>deltas</code> gives each change (<code>exchange_deltas</code> for <code>exchanges</code>, in samples that list them) and <code>across_gap</code> marks a change that spans a gap. With <code>?rates=true</code>, <code>elapsed_ms</code> gives the time since the sample before (null for the first), <code>rates</code> each operator's change over it per second, as <code>[id, rows, bytes, batches, busy, spilled_bytes]</code> where <code>busy</code> is its compute time per elapsed time (its partitions computing on average), for the operators <code>deltas</code> would list, <code>exchange_rates</code> those of <code>exchanges</code> (bytes and uncompressed bytes per second, and decode, first wait, wait and pause time per elapsed time), in samples that list them, and <code>node_rates</code> the node's: <code>cpu</code> (the process's CPU time per elapsed time) and <code>lance</code> (<code>requested_bytes</code>, <code>read_bytes</code>, <code>discarded_bytes</code> and <code>reads</code> per second, and <code>queue</code>, <code>reserve</code> and <code>read</code>: the reads waiting for an I/O slot, for native memory and for storage on average), null unless both samples have Lance reads; with <code>across_gap</code> too. Samples are timed in whole milliseconds, so rates need at least 10 ms between the two samples: the first sample, and one taken sooner after the one before (often the last, taken when execution ends), have empty <code>rates</code> and <code>exchange_rates</code> and null <code>node_rates</code>. Memory and spill figures are levels: the samples give them. Rates are rounded to the thousandth. An owner running an earlier version refuses <code>rates</code> as an unknown parameter.</td>
 </tr>
 <tr>
 <td><code>gap</code></td>
@@ -3402,7 +3459,7 @@ query without samples returns <code>query_not_found</code>. The lines are, in or
 </tr>
 <tr>
 <td><code>task_plan</code>, <code>task_sample</code>, <code>task_gap</code></td>
-<td>The attempt's plan, samples and gaps, after its <code>task</code> line, as <code>plan</code>, <code>sample</code> and <code>gap</code> lines with the attempt's <code>stage</code>, <code>task</code> and <code>attempt</code> (and a streaming task's <code>kind</code>). They are timed on the <code>task_clock</code>, their operator ids number the attempt's own plan in the same order, and a task sample has no <code>event_seq</code>.</td>
+<td>The attempt's plan, samples and gaps, after its <code>task</code> line, as <code>plan</code>, <code>sample</code> and <code>gap</code> lines with the attempt's <code>stage</code>, <code>task</code> and <code>attempt</code> (and a streaming task's <code>kind</code>). They are timed on the <code>task_clock</code>, their operator ids number the attempt's own plan in the same order, and a task sample has no <code>event_seq</code>. A streaming task's samples also give <code>sent</code> (from version 6): <code>[bytes, encode_ns, wait_ns]</code>, what the task has sent over the network (DataFusion Distributed's Arrow Flight) to the tasks reading its partitions, over every request for them: the encoded bytes it handed to the network, the time it spent encoding them (without the time its plan took to produce their batches), and the time encoded messages waited for memory before they were queued and for room in the queue. With <code>?deltas=true</code>, <code>sent_deltas</code> gives their change since the sample before, and with <code>?rates=true</code>, <code>sent_rates</code> gives bytes per second and the encoding and waiting time per elapsed time; both are null for the first sample, and <code>sent_rates</code> also when the sample before is less than 10 ms earlier.</td>
 </tr>
 <tr>
 <td><code>footer</code></td>
@@ -3454,13 +3511,15 @@ queries cannot keep short ones waiting, and while a heavy query waits for a
 slot, interactive queries leave it the last one.</p>
 <p>With <code>SQL_MEMORY_ADMISSION</code> (the default), a query also waits until seven
 eighths of the memory pool can hold the state its estimate says cannot spill
-(hash join build sides, window buffers), next to what the running queries'
+(hash join build sides, window buffers; for a <code>single</code> query, as its memory
+pool reserves it, see <a href="#routing">Routing</a>), next to what the running queries'
 estimates hold; queries that hold no such state, such as scans, filters and
 aggregations, which spill, never wait for memory. The last eighth of the pool
 stays for the operators that spill, which need memory to spill too (an
 aggregation sorts its state before writing it out), and for estimates that
 fall short. (While queries run, the pool also keeps an eighth the other way:
-operators that spill leave it to reservations that cannot; see <strong>Memory</strong>.)
+operators that spill, in queries holding more than an eighth, leave it to
+reservations that cannot; see <strong>Memory</strong>.)
 The first heavy query waiting for memory holds its place:
 interactive queries are admitted next to it only within what it leaves. A
 query estimated to need more than those seven eighths runs when nothing else
@@ -3667,6 +3726,21 @@ in labels.</p>
 <td><code>sql_lance_read_time_microseconds_total{phase}</code></td>
 <td>counter</td>
 <td>Microseconds this process's Lance reads spent, summed over reads: <code>queue</code> (waiting to be issued), <code>reserve</code> (waiting for the native budget) and <code>read</code> (on storage, retries included).</td>
+</tr>
+<tr>
+<td><code>sql_lance_cache_lookups_total{cache, outcome}</code></td>
+<td>counter</td>
+<td>Lookups in this node's caches of what Lance reads: the opened dataset versions it keeps for reuse (<code>dataset</code>), and Lance's <code>metadata</code> cache (manifests, deletion files, file metadata) and <code>index</code> cache, which every dataset the node opens shares. <code>outcome</code>: <code>hit</code>, or <code>miss</code> (loaded instead). Published every quarter second.</td>
+</tr>
+<tr>
+<td><code>sql_lance_cache_entries{cache}</code></td>
+<td>gauge</td>
+<td>Entries these caches hold.</td>
+</tr>
+<tr>
+<td><code>sql_lance_cache_bytes{cache}</code></td>
+<td>gauge</td>
+<td>Bytes the entries of the <code>metadata</code> and <code>index</code> caches take (<code>SQL_METADATA_CACHE_BYTES</code> and <code>SQL_INDEX_CACHE_BYTES</code> bound them).</td>
 </tr>
 <tr>
 <td><code>sql_spill_swept_directories_total</code></td>
